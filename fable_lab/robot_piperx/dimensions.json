@@ -1,0 +1,15 @@
+{
+ "shoulder_height_low": 675.0,
+ "shoulder_height_high": 1375.0,
+ "head_front_y": 190.0,
+ "arm_base_y": 130.0,
+ "shoulder_x": 233.0,
+ "top_z": 1655.0,
+ "x_travel": 1100.0,
+ "z_stroke": 700.0,
+ "base_footprint": [
+  1600.0,
+  380.0
+ ],
+ "carriage_top": 125.0
+}

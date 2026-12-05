@@ -1,0 +1,15 @@
+group,item,specification,qty,source,est_unit_usd,note
+Arms,AgileX PiPER-X 6-DOF arm,"669 mm reach, 1.5 kg payload, +-0.1 mm, 4.5 kg, base 70 x 70 mm with 4 x M5",2,usrobotstore.com/products/piper-x,4250,price as listed 2026-11-11
+Arms,24 V DC supply or DC-DC converter from the base battery,rating per the arm manual,2,any,60,voltage and current TO CONFIRM
+Mobile base,Wheeled mobile base (omnidirectional preferred),"about 700 x 520 mm deck, payload 50 kg or more, deck about 300 mm high, 24 V or 48 V battery, ROS driver",1,"NOT CHOSEN: candidates are AgileX Ranger Mini / Tracer, Clearpath Ridgeback, or a self-built mecanum chassis",,size and price of the candidates not checked; the CAD shows an envelope
+Lifting column,Electric telescopic lifting column (3-stage),"closed about 620 mm, stroke about 650 mm, 1000 N or more, with position feedback and self-locking spindle",1,"NOT CHOSEN: Ewellix LIFTKIT/TLT (USD 6.4-6.6k, 1500 N, +-1 mm per SOURCES.md) or a LINAK / TiMOTION class column",,cheaper columns not priced or checked for wobble
+Lifting column,Column controller with position interface,matching the column,1,with the column,,
+Machined,Column foot plate,"6061-T6, 260 x 260 x 12 mm; step_mobile/column_foot_plate.step",1,machine shop,90,hole pattern to the column: CHECK
+Machined,Column top plate,"6061-T6, 220 x 220 x 12 mm; step_mobile/column_top_plate.step",1,same,80,hole pattern to the column: CHECK
+Machined,Shoulder plate,"6061-T6, 150 x 160 x 12 mm, 4 x 5.5 mm on a 70 mm square; step_mobile/shoulder_plate.step",2,same,70,one per arm
+Machined,Tie plate,"6061-T6, 220 x 150 x 10 mm; step_mobile/tie_plate.step",1,same,50,top of the head
+Machined,Deck plate,"6061, 520 x 700 x 8 mm with the column opening; step_mobile/deck_plate.step",1,same,160,only if the base has no deck of its own
+Control,On-board PC,drives the base and column and both arms,1,any,600,
+Control,Emergency stop (button on the robot + wireless),cuts base and column and arms,1,any,150,
+Control,Docking / positioning aid,"marker plate or mechanical dock at each bench",1,any,50,a mobile base stops within 5-10 mm; the tasks need about 0.3 mm
+Fasteners,"M5, M6, M8 socket screws, dowel pins, cable chain inside the column",assorted,1,any,60,kit

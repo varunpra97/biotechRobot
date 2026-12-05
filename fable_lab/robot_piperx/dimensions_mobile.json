@@ -1,0 +1,13 @@
+{
+ "arm_base_height_low": 814.0,
+ "arm_base_height_high": 1464.0,
+ "footprint_x_y": [
+  650.0,
+  700.0
+ ],
+ "deck_height": 298.0,
+ "height_retracted": 904.0,
+ "height_extended": 1554.0,
+ "shoulders_apart": 466.0,
+ "arm_base_to_front_edge": 150.0
+}

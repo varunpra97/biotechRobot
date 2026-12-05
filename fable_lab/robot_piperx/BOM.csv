@@ -1,0 +1,39 @@
+group,item,specification,qty,source,est_unit_usd,note
+Arms,AgileX PiPER-X 6-DOF arm,"669 mm reach, 1.5 kg payload, +-0.1 mm, 4.5 kg, base 70 x 70 mm with 4 x M5",2,usrobotstore.com/products/piper-x,4250,price as listed 2026-11-11; gripper/teach options not checked
+Arms,24 V DC supply for the arms,one per arm or one shared; rating per the arm manual,2,with the arm or any industrial PSU,60,voltage and current TO CONFIRM in the PiPER-X manual
+Arms,USB-CAN adapter,one per arm (each arm is a CAN bus),2,AgileX accessory,40,usually included with the arm: check
+Floor base,Aluminium extrusion 4080 (40 x 80),1600 mm long; laid flat,2,"Misumi, 80/20, Vention, any 40-series",70,long beams carrying the X rails
+Floor base,Aluminium extrusion 4040,380 mm long,5,same,12,cross beams
+Floor base,Corner bracket 40-series with T-nuts and M8 screws,for 4040 to 4080 joints,20,same,3,
+Floor base,Levelling foot M12 with floor anchor tab,load 100 kg or more each,10,same,8,anchor the frame to the floor
+X axis,Linear rail HGR20,1580 mm long,2,HIWIN or equivalent,90,M5 screws at 60 mm pitch into T-nuts
+X axis,Carriage block HGH20CA,"flange-less, light preload",4,same brand as the rail,25,
+X axis,Ball screw SFU1610 with nut,"16 mm, 10 mm lead, 1440 mm long, ends machined for BK12/BF12",1,any ball-screw supplier,90,
+X axis,Screw support BK12 + BF12,fixed + floating,1,same,25,pair
+X axis,Nut housing DSG16H,for the 1610 nut,1,same,12,
+X axis,Closed-loop stepper NEMA 23 with driver,"3 Nm, 1000-line encoder",1,"StepperOnline, Leadshine",110,
+X axis,Motor mount + jaw coupling 8 mm to 10 mm,for BK12 centre height,1,same,25,
+X axis,Inductive limit switch M8 PNP,home + both ends,3,any,8,
+X axis,Cable drag chain 15 x 30 mm,1.4 m,1,igus or equivalent,30,
+Column,Aluminium extrusion 80160 (80 x 160),1450 mm long,1,"Misumi, 80/20",150,mast
+Column,Heavy corner bracket 80-series with M8 hardware,mast to carriage plate,3,same,12,two side + one rear
+Z axis,Linear rail HGR15,1000 mm long,2,HIWIN or equivalent,55,M4 screws at 60 mm pitch through the riser bars
+Z axis,Carriage block HGH15CA,light preload,4,same brand,20,
+Z axis,Ball screw SFU1605 with nut,"16 mm, 5 mm lead, 940 mm long, ends machined",1,any,60,
+Z axis,Screw support BK12 + BF12,,1,same,25,pair
+Z axis,Nut housing DSG16H,,1,same,12,
+Z axis,Closed-loop stepper NEMA 23 WITH BRAKE and driver,"2 Nm, 24 V brake",1,StepperOnline,150,the brake is required: a ball screw back-drives when power is cut
+Z axis,Motor mount + coupling,,1,same,25,
+Z axis,Inductive limit switch M8 PNP,,3,any,8,
+Z axis,Cable drag chain 15 x 30 mm,0.9 m,1,igus,25,
+Machined,X carriage plate,"6061-T6, 400 x 380 x 15 mm; step/x_carriage_plate.step",1,machine shop / SendCutSend / Xometry,180,
+Machined,Z carriage plate,"6061-T6, 220 x 240 x 12 mm; step/z_carriage_plate.step",1,same,90,
+Machined,Shoulder plate,"6061-T6, 150 x 160 x 12 mm, 4 x 5.5 mm on a 70 mm square; step/shoulder_plate.step",2,same,70,one per arm
+Machined,Tie plate,"6061-T6, 220 x 150 x 10 mm; step/tie_plate.step",2,same,50,top and bottom of the head
+Machined,Screw riser block,"6061, 60 x 80 x 25 mm; step/screw_riser.step",2,same,30,under BK12 and BF12 of the X screw
+Machined,Rail riser bar,"6061 flat bar 20 x 20 x 1000 mm, 4.5 mm holes at 60 mm pitch; step/rail_riser.step",2,same,25,under the Z rails
+Control,Motion controller for the two axes,"step/direction, 2 axes, e.g. a small PLC or an Ethernet stepper controller",1,any,150,or drive both from the PC over USB/Ethernet
+Control,24 V / 48 V power supplies for the steppers,48 V 7 A,1,Mean Well,60,
+Control,Emergency stop + safety relay,cuts motor power and the arms,1,any,80,
+Control,Enclosure and wiring,,1,any,100,
+Fasteners,"M4, M5, M6, M8 socket screws, T-nuts, dowel pins",assorted,1,any,60,kit
