@@ -12,10 +12,65 @@ into sim assets.
 |---|---|
 | [`simulation/`](simulation/README.md) | Isaac Sim lab scene, scripted expert and randomized episode generator, LeRobot export and π0.5 fine-tuning (`sim/`, `training/`), RL policies in Isaac Lab (`rl/`), evaluation and multi-step scenarios |
 | [`vision_pipeline/`](vision_pipeline/README.md) | Real scene → measured 3D CAD: calibrated multi-view capture to meshes, labels and placements for the sim |
+| [`fable_lab/`](fable_lab/README.md) | Claude Fable 5.2 driving the simulated robot from its camera pictures, and small local models taught from what it did. The current scene is [`fable_lab/twoarm`](fable_lab/twoarm/README.md) |
 
 The Python environments (`.venv-isaac`, `.venv-isaaclab`, `.venv-cad`) and
 generated data (`data/`) live in the workspace folder above this repo; CAD
 generation and measurement scripts are in `../cad_source/`.
+
+## Status (5 Dec 2026): Fable in the loop, then a small local model
+
+Since 9 Nov the work is in `fable_lab/`. Claude Fable 5.2 drives the simulated robot from its camera pictures: no
+scripted primitives and no object positions from the simulator, whose truth is used for scoring only. What Fable does
+is then used to teach a small model that runs on the local computer. The RL work below is paused.
+
+**Current scene** ([`fable_lab/twoarm`](fable_lab/twoarm/README.md)): two Seeed reBot B601-RS arms face each other
+across a bench, each with a RealSense D405 on its wrist (colour + depth). There is no other camera, and one computer
+drives both arms. Six cell-culture primitives: open the incubator, unscrew a flask cap, tilt the flask while the
+pipette draws, unwrap a serological pipette and attach it, pipette from bottle to bottle, open a snap-cap tube.
+
+Three levels drive it:
+
+1. Fable alone, from the wrist pictures.
+2. Local: a small vision-language model (Qwen3-VL-4B, 4-bit, with a LoRA adapter) answers "where is it" in the wrist
+   pictures, and one recipe per task measures by depth and moves both arms.
+3. Fable as fallback, called only when a recipe's own check fails.
+
+Batch 1 (26 Nov): 36 layouts that no driver, label or recipe had seen, recipes frozen for the whole batch.
+
+| Task | Layouts | Done, no Fable call | Done after a Fable takeover | Not done |
+|---|---|---|---|---|
+| Incubator | 6 | 5 | 1 | 0 |
+| Uncap flask | 6 | 6 | 0 | 0 |
+| Bottle transfer | 6 | 6 | 0 | 0 |
+| Tilt flask | 6 | 3 | 1 | 2 |
+| Attach pipette | 6 | 5 | 1 | 0 |
+| Open tube | 6 | 4 | 2 | 0 |
+| **All** | **36** | **29** | **5** | **2** |
+
+- 29 of 36 were done by the local model and its recipe alone, 34 of 36 with the Fable fallback. Six layouts per task
+  give counts, not rates.
+- Fable tokens per finished episode: about 233,000 when Fable drives alone, about 36,000 with the local model first.
+- All seven stops came from five faults in the recipes, which are known and not yet fixed. The small model's answers
+  caused none of them.
+- Full numbers: [`fable_lab/twoarm/results/RESULTS.md`](fable_lab/twoarm/results/RESULTS.md).
+- Video, wrist cameras only, each primitive with Fable driving and with the local model driving:
+  [`docs/media/twoarm_six_primitives_fable_and_local.mp4`](docs/media/twoarm_six_primitives_fable_and_local.mp4).
+
+Steps that led here, all under `fable_lab/`:
+
+| Folder | What it is |
+|---|---|
+| `scene_v2/` | Snap-cap tubes, a dense rack, a lidded centrifuge and a two-arm mobile robot, driven by Fable |
+| `robot_piperx/` | Design draft for building that robot with two PiPER-X arms. Not built, not simulated |
+| `scene_v3/` | One reBot arm on the scene-2 bench, with a wrist camera and a fixed front camera |
+| `scene_v4/` | The reBot arm plugging a USB-A cable into a sideways socket, with the same two cameras |
+| `distill_usb/` | First small-model pipeline for the USB task, with two cameras. Set aside |
+| `onecam/` | The USB task and a tube round trip redone with one wrist camera. Results: [`fable_lab/onecam/results/RESULTS.md`](fable_lab/onecam/results/RESULTS.md) |
+| `twoarm/` | The current scene, above |
+
+The fixed front camera was dropped on 24 Nov: from `onecam/` on, the wrist cameras are the only cameras. The preview
+videos of the earlier scenes are not in the repository.
 
 ## Status (6 Nov 2026)
 
