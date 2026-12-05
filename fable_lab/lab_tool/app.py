@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import protocol  # noqa: E402
+import protocol2  # noqa: E402
 
 ROOT = HERE.parents[2]                                   # the BiotechRobot folder
 ISAAC_PY = ROOT / ".venv-isaac" / "Scripts" / "python.exe"
@@ -84,19 +85,29 @@ def index():
 def bench():
     return {"bench": protocol.DEFAULT_BENCH, "examples": protocol.EXAMPLES,
             "limits": {"tip_max_ul": protocol.TIP_MAX_UL, "tube_min_remaining_ul": protocol.MIN_REMAIN_UL,
-                       "tube_max_ul": protocol.TUBE_MAX_UL, "well_max_ul": protocol.WELL_MAX_UL, "max_wait_s": protocol.MAX_WAIT_S}}
+                       "tube_max_ul": protocol.TUBE_MAX_UL, "well_max_ul": protocol.WELL_MAX_UL, "max_wait_s": protocol.MAX_WAIT_S},
+            "scene2": protocol2.SCENE, "examples2": protocol2.EXAMPLES}
 
 
 @app.post("/api/plan")
 def plan(body: dict):
-    return protocol.plan(str(body.get("text", ""))[:4000])
+    text = str(body.get("text", ""))[:4000]
+    return protocol2.plan(text) if str(body.get("scene")) == "2" else protocol.plan(text)
 
 
 @app.post("/api/run")
 def run(body: dict):
     if running():
         return JSONResponse({"error": "A run is already in progress."}, status_code=409)
-    p = protocol.plan(str(body.get("text", ""))[:4000])
+    prev = run_dir(str(body["resume"])) if body.get("resume") else None
+    if body.get("resume") and (prev is None or not (prev / "plan.json").exists()):
+        return JSONResponse({"error": "That run cannot be resumed (not found)."}, status_code=400)
+    scene2 = str(body.get("scene")) == "2" and not prev
+    p = (json.loads((prev / "plan.json").read_text()) if prev else
+         protocol2.plan(str(body.get("text", ""))[:4000]) if scene2 else protocol.plan(str(body.get("text", ""))[:4000]))
+    scene2 = scene2 or p.get("scene") == "2"
+    if scene2 and prev:
+        return JSONResponse({"error": "Runs in the new scene cannot be resumed yet; start it again."}, status_code=400)
     if p["error"] or not p["steps"]:
         return JSONResponse({"error": p["error"] or "Nothing to run.", "plan": p}, status_code=400)
     if not body.get("force"):
@@ -109,8 +120,13 @@ def run(body: dict):
     d.mkdir(parents=True, exist_ok=True)
     (d / "plan.json").write_text(json.dumps(p, indent=1))
     log = open(d / "run.log", "w")
-    job["proc"] = subprocess.Popen([str(ISAAC_PY), str(HERE / "run_protocol.py"), "--plan", str(d / "plan.json"), "--out", str(d)],
-                                   cwd=str(ROOT), stdout=log, stderr=subprocess.STDOUT)
+    if scene2:      # the new scene: two-arm robot, snap-cap tubes, lidded centrifuge (fable_lab/scene_v2)
+        job["proc"] = subprocess.Popen([str(ISAAC_PY), str(HERE.parent / "scene_v2" / "sim" / "run_protocol2.py"), "--plan", str(d / "plan.json"),
+                                        "--out", str(d)], cwd=str(ROOT / "biotech-lab-robotics"), stdout=log, stderr=subprocess.STDOUT)
+    else:
+        job["proc"] = subprocess.Popen([str(ISAAC_PY), str(HERE / "run_protocol.py"), "--plan", str(d / "plan.json"), "--out", str(d)]
+                                       + (["--resume", str(prev)] if prev else []),
+                                       cwd=str(ROOT), stdout=log, stderr=subprocess.STDOUT)
     job["dir"] = d
     return {"run": d.name}
 
@@ -147,6 +163,11 @@ def frame(run: str | None = None):
     f = d / "status.json" if d else None
     if not f or not f.exists():
         return Response(status_code=404)
+    if (d / "live.jpg").exists():           # the new scene writes one current picture
+        try:
+            return Response((d / "live.jpg").read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+        except OSError:
+            return Response(status_code=404)
     st = json.loads(f.read_text())
     k = st.get("current")
     if k is None or not st["steps"][k].get("dir"):
@@ -216,9 +237,13 @@ img#live,video{width:100%;border-radius:8px;background:#000;display:block}
 <p>Describe an experiment; the simulated robot performs it. Simulation only. Steps are executed by scripted experts (motion planning + IK). Liquids are tracked volumes, the centrifuge does not spin, waits are shortened.</p></header>
 <main><div>
 <div class="card"><h2>Experiment</h2>
+<div class="row" style="margin:0 0 10px"><label for="scene" class="small">Scene:</label><select id="scene">
+<option value="1">Original bench: one arm, 5 x 4 rack, pipette, tray</option>
+<option value="2">New bench: two-arm robot, snap-cap tubes, lidded centrifuge</option></select></div>
+<div id="sceneinfo" class="small" style="margin-bottom:8px"></div>
 <textarea id="text" spellcheck="false"></textarea>
 <div class="row"><select id="examples"><option value="">Examples...</option></select>
-<button id="planBtn">Show plan</button><button id="runBtn" class="primary">Run in simulation</button><button id="stopBtn" disabled>Stop</button></div>
+<button id="planBtn">Show plan</button><button id="runBtn" class="primary">Run in simulation</button><button id="stopBtn" disabled>Stop</button><button id="resumeBtn" style="display:none">Resume from the failed step</button></div>
 <div id="msg"></div></div>
 <div class="card"><h2>Plan</h2><div id="plan" class="small">Type a description and press "Show plan".</div></div>
 <div class="card"><h2>What is on the bench</h2><div id="bench"></div></div>
@@ -248,7 +273,12 @@ function renderPlan(p,steps){let h='';(p.notes||[]).forEach(n=>h+=`<div class="n
  const ss=steps||p.steps||[];(p.descriptions||p.commands||[]).forEach((c,i)=>{h+=`<div class="cmd">${i+1}. ${esc(typeof c==='string'?c:JSON.stringify(c))}</div><ol>`;
  ss.filter(s=>s.command===i).forEach(s=>{const lab=s.label||[s.prim.replaceAll('_',' '),s.slot||'',s.tip||'',s.well||'',s.ul?(s.ul+' uL'):'',s.seconds?(s.seconds+' s'):''].join(' ');
  h+=`<li><span class="st ${s.state||''}">${s.state||'planned'}</span> ${esc(lab)}</li>`});h+='</ol>'});$('plan').innerHTML=h||'Nothing understood.'}
-async function showPlan(){const [,p]=await j('/api/plan',{text:$('text').value});renderPlan(p);return p}
+async function showPlan(){const [,p]=await j('/api/plan',{text:$('text').value,scene:$('scene').value});renderPlan(p);return p}
+function setScene(){if(!bench)return;const two=$('scene').value==='2';const ex=two?bench.examples2:bench.examples;const sel=$('examples');
+ sel.innerHTML='<option value="">Examples...</option>';ex.forEach((e,i)=>{const o=document.createElement('option');o.value=i;o.textContent=e.length>70?e.slice(0,70)+'...':e;sel.appendChild(o)});
+ sel.onchange=e=>{if(e.target.value!==''){$('text').value=ex[e.target.value];showPlan()}};$('text').value=ex[0];
+ $('sceneinfo').innerHTML=two?('<b>New scene.</b> Robot: '+esc(bench.scene2.robot)+'. On the bench: '+esc(bench.scene2.objects)+'. It can so far: '+bench.scene2.can_do.map(esc).join('; ')+'. Not yet: '+bench.scene2.not_yet.map(esc).join(', ')+'. Steps use the simulator\'s true object positions.'):'';
+ showPlan()}
 function liquids(l,planned){if(!l){$('liq').textContent='No run yet.';return}let h='<table><tr><th>Where</th><th>Now</th><th>Planned at the end</th></tr>';
  const names=bench?bench.bench.tubes:{};const keys=new Set([...Object.keys(l.tubes||{}),...Object.keys((planned||{}).tubes||{})]);
  [...keys].sort().forEach(k=>h+=`<tr><td>${esc((names[k]||{}).name||'tube')} (${k})</td><td>${(l.tubes||{})[k]??0}</td><td>${((planned||{}).tubes||{})[k]??''}</td></tr>`);
@@ -256,6 +286,8 @@ function liquids(l,planned){if(!l){$('liq').textContent='No run yet.';return}let
  h+=`<tr><td>in the pipette tip</td><td>${l.in_tip??0}</td><td>0</td></tr></table>`;$('liq').innerHTML=h}
 async function tick(){const q=shown?('?run='+shown):'';const [,s]=await j('/api/status'+q);const run=s.running;
  $('runBtn').disabled=run;$('stopBtn').disabled=!run;if(s.state==='idle'){return}
+ const canResume=!run&&(s.state==='failed'||s.state==='stopped')&&s.run&&(s.steps||[]).some(x=>x.state==='ok');
+ $('resumeBtn').style.display=canResume?'':'none';$('resumeBtn').dataset.run=s.run||'';
  $('state').textContent=(s.result&&!run)?s.result:(s.state||'');$('state').style.color=s.result==='SUCCESS'?'var(--ok)':(s.state==='failed'||s.state==='stopped'||(s.result&&s.result!=='SUCCESS'))?'var(--bad)':'';
  const done=(s.steps||[]).filter(x=>x.state==='ok').length;$('runinfo').textContent=`run ${s.run||''}: ${done} of ${(s.steps||[]).length} steps done`+(s.error?(' — '+s.error):'')+(s.log_tail?(' — log: '+s.log_tail.slice(-300)):'');
  if(s.steps&&s.steps.length)renderPlan({descriptions:s.commands,notes:[],error:null},s.steps);liquids(s.liquids,s.planned_final);playClips(s);
@@ -263,9 +295,9 @@ async function tick(){const q=shown?('?run='+shown):'';const [,s]=await j('/api/
  if(run&&s.current!=null){$('live').style.display='block';$('video').style.display='none';$('live').src='/api/frame'+(q?q+'&':'?')+'t='+Date.now()}
  if(!run&&s.has_video){$('live').style.display='none';const v=$('video');if(v.dataset.run!==s.run){v.src='/api/video?run='+s.run;v.dataset.run=s.run}v.style.display='block'}
  if(!run&&poll&&!shown){clearInterval(poll);poll=null;loadRuns()}}
-async function run(force){$('msg').innerHTML='';shown=null;const [code,r]=await j('/api/run',{text:$('text').value,force:!!force});
+async function run(force,resume){$('msg').innerHTML='';shown=null;const [code,r]=await j('/api/run',{text:$('text').value,force:!!force,resume:resume||null,scene:$('scene').value});
  if(code!==200){let h=`<div class="err">${esc(r.error||'could not start')}</div>`;if(r.gpu_busy)h+='<button id="forceBtn">Run anyway</button>';$('msg').innerHTML=h;if(r.plan)renderPlan(r.plan);
-  if(r.gpu_busy)$('forceBtn').onclick=()=>run(true);return}
+  if(r.gpu_busy)$('forceBtn').onclick=()=>run(true,resume);return}
  $('state').textContent='starting the simulator (about a minute)';$('video').style.display='none';if(!poll)poll=setInterval(tick,1000)}
 async function loadRuns(){const [,rs]=await j('/api/runs');$('runs').innerHTML=rs.length?rs.map(r=>`<div style="margin:4px 0"><a href="#" data-run="${r.run}">${r.run}</a> — <b>${esc(r.result||'')}</b><br>${esc(r.text)}</div>`).join(''):'None yet.';
  document.querySelectorAll('#runs a').forEach(a=>a.onclick=e=>{e.preventDefault();shown=a.dataset.run;tick()})}
@@ -274,7 +306,7 @@ async function loadRuns(){const [,rs]=await j('/api/runs');$('runs').innerHTML=r
  let h='<table><tr><th>Rack slot</th><th>Contents</th><th>uL</th></tr>';Object.entries(b.bench.tubes).forEach(([k,t])=>h+=`<tr><td>${k}</td><td>${esc(t.name)}</td><td>${t.ul}</td></tr>`);
  h+=`</table><p class="small">Rack: 4 x 5 slots (A1..D5), other slots hold empty tubes; slots ${b.bench.empty_slots.join(', ')} are empty. Tray: wells A1..A5, B1..B5. 100 pipette tips.<br>
  Limits: up to ${b.limits.tip_max_ul} uL per transfer; a tube can be drawn from while ${b.limits.tube_min_remaining_ul} uL stay in it; a well takes ${b.limits.well_max_ul} uL; waits are shortened to ${b.limits.max_wait_s} s.</p>`;$('bench').innerHTML=h;
- $('planBtn').onclick=showPlan;$('runBtn').onclick=()=>run(false);$('stopBtn').onclick=()=>j('/api/stop',{});showPlan();loadRuns();const [,s]=await j('/api/status');if(s.running){poll=setInterval(tick,1000)}else if(s.state!=='idle'){tick()}})();
+ $('scene').onchange=setScene;$('planBtn').onclick=showPlan;$('runBtn').onclick=()=>run(false);$('resumeBtn').onclick=()=>run(false,$('resumeBtn').dataset.run);$('stopBtn').onclick=()=>j('/api/stop',{});showPlan();loadRuns();const [,s]=await j('/api/status');if(s.running){poll=setInterval(tick,1000)}else if(s.state!=='idle'){tick()}})();
 </script></body></html>"""
 
 if __name__ == "__main__":

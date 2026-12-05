@@ -59,7 +59,13 @@ def make(out):
         line += wd + " "
     intro += [(line, 0.6, AMBER), ("", 0.5, GREY)]
     intro += [(f"{i + 1}. {c}", 0.62, WHITE) for i, c in enumerate(st["commands"])]
-    intro += [("", 0.5, GREY), (f"{len(steps)} robot steps in one continuous simulation, real time, nothing cut.", 0.55, GREY),
+    rs = st.get("resumed")
+    how = (f"{len(steps)} robot steps, real time, nothing cut. Steps 1 to {rs['at_step'] - 1} are from run {rs['from_run']}; "
+           if rs else f"{len(steps)} robot steps in one continuous simulation, real time, nothing cut.")
+    intro += [("", 0.5, GREY), (how, 0.55, GREY)]
+    if rs:
+        intro += [(f"this run resumed at step {rs['at_step']} in a new simulation with the bench set as those steps left it.", 0.55, GREY)]
+    intro += [
               ("Each step is done by a scripted expert (motion planning + IK). Liquids are tracked volumes;", 0.55, GREY),
               ("the centrifuge does not spin; waits are shortened.", 0.55, GREY)]
     for f in card(intro, 15 * 7):
@@ -78,7 +84,8 @@ def make(out):
             put(frame, 14, 30, f"Command {s['command'] + 1}/{len(st['commands'])}: {cmd}", 0.75, WHITE, 2)
             ok = s["state"] == "ok"
             put(frame, 14, 62, f"step {k + 1}/{len(steps)}: {s['label']}", 0.65, GREEN if ok else RED, 2)
-            put(frame, 14, 86, "scripted expert (planning + IK)" + ("" if ok else "    STEP FAILED"), 0.5, GREY)
+            put(frame, 14, 86, "scripted expert (planning + IK)" + ("" if ok else "    STEP FAILED")
+                + (f"    (recorded in run {s['from_run']})" if s.get("from_run") else ""), 0.5, GREY)
             w.write(frame)
             t += 1
             total += 1

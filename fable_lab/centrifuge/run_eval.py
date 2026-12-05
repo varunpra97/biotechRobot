@@ -21,6 +21,12 @@ ap.add_argument("--task", choices=["insert_joint", "remove_joint"], required=Tru
 ap.add_argument("--episodes", type=int, default=100, help="one per env")
 ap.add_argument("--policy", default=None, help="distilled network (TorchScript, obs -> action) instead of the controller")
 ap.add_argument("--checkpoint", default=None, help="a PPO checkpoint (rsl_rl) instead: the RL baseline on the same starts")
+ap.add_argument("--cam-policy", default=None, help="camera policy (TorchScript from cam_distill.py): pictures + the arm's "
+                                                   "own readings -> action. Needs --enable_cameras")
+ap.add_argument("--extra-renders", type=int, default=2, help="as in cam_distill.py: must match how the policy was trained")
+ap.add_argument("--cameras", action="store_true", help="add the cameras to the env even without --cam-policy "
+                                                       "(to run another solver in exactly the same env)")
+ap.add_argument("--save-images", default=None, help="write one picture strip of env 0 per step here (to look at the cameras)")
 ap.add_argument("--seed", type=int, default=None)
 ap.add_argument("--out", default=None, help="append the result as one JSON line here")
 ap.add_argument("--set", action="append", default=[], help="env cfg overrides, name=value")
@@ -47,8 +53,14 @@ if args.seed is not None:
 for kv in args.set:
     k, v = kv.split("=")
     setattr(cfg, k, type(getattr(cfg, k))(v))
+if args.cam_policy or args.cameras:
+    import cam_env
+    Env = cam_env.with_cameras(Env)
 env = Env(cfg)
 n, dev = env.num_envs, env.device
+cam_net = torch.jit.load(args.cam_policy, map_location=dev).eval() if args.cam_policy else None
+if args.cam_policy or args.cameras:
+    env.extra_renders = args.extra_renders
 ctrl = CONTROLLERS[args.task](env, **{k: float(v) for k, v in (kv.split("=") for kv in args.param)})
 net = torch.jit.load(args.policy, map_location=dev).eval() if args.policy else None
 venv = ppo = None
@@ -125,6 +137,17 @@ while (outcome < 0).any():
         a = ctrl.act()                                     # always stepped: keeps the phase for the diagnostics
         if net is not None:
             a = net(obs["policy"])
+        if cam_net is not None:
+            im = env.images()
+            a = cam_net(im["top"], im["side"], im["wrist"], cam_env.proprio(env, obs["policy"], args.task))
+        if args.save_images and (args.cam_policy or args.cameras) and t < 400:
+            import cv2
+            import numpy as np
+            im = env.images()
+            strip = np.concatenate([cv2.resize(im[k][0].cpu().numpy(), (224, 224), interpolation=cv2.INTER_NEAREST)
+                                    for k in cam_env.NAMES], axis=1)
+            Path(args.save_images).mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(Path(args.save_images) / f"t{t:03d}.png"), cv2.cvtColor(strip, cv2.COLOR_RGB2BGR))
         if trace and t % args.trace_every == 0:
             snap = snapshot()
             speed = env._tube.data.root_lin_vel_w.torch.norm(dim=-1)
@@ -142,8 +165,9 @@ while (outcome < 0).any():
     ctrl.reset(torch.nonzero(env.episode_length_buf == 0).flatten())
 
 res = {"success": int((outcome == 1).sum()), "fail": int((outcome == 2).sum()), "timeout": int((outcome == 0).sum())}
-out = {"task": args.task, "solver": "PPO checkpoint" if ppo is not None else "distilled network" if net is not None else "controller",
-       "policy": args.checkpoint or args.policy,
+out = {"task": args.task, "solver": "camera policy" if cam_net is not None else "PPO checkpoint" if ppo is not None
+       else "distilled network" if net is not None else "controller",
+       "policy": args.cam_policy or args.checkpoint or args.policy, "cameras_in_env": bool(args.cam_policy or args.cameras),
        "seed": args.seed, "episodes": n, **res, "success_rate": round(res["success"] / n, 3), "kinds": {}}
 if insert:
     inb = start["s_mm"] < 16.0
