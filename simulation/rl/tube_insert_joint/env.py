@@ -129,6 +129,9 @@ class TubeInsertJointEnv(JointSpaceMixin, TubeInsertEnv):
         backed = ((tcp - grasp).norm(dim=-1) / c.retreat_m).clamp(max=1.0)
         phi = (c.rew_far * (1 - torch.tanh(e / 0.40)) + c.rew_carry * (1 - torch.tanh(e / 0.10)) + c.rew_carry_near * (1 - torch.tanh(e / 0.02))
                + c.rew_radial * (1 - torch.tanh(radial / 0.005)) + c.rew_radial_fine * (1 - torch.tanh(radial / 0.001))
+               + c.rew_radial_wide * (1 - torch.tanh(radial / 0.02))
+               + c.rew_axis_down * (radial < c.axis_down_radial_m).float()
+               * (1 - torch.tanh((s - self.bore_opening[self.bore]).clamp(min=0.0) / 0.03))
                + c.rew_coaxial * (1 - torch.tanh(ang / 10.0)) + c.rew_coaxial_wide * (1 + torch.cos(torch.deg2rad(ang))) / 2
                + c.rew_deep * on_axis.float() * (1 - torch.tanh((s - RELEASE_TIP_S).clamp(min=0.0) / 0.03))
                + c.rew_in_bore * in_bore.float() + c.rew_released * done_seated + c.rew_backoff * done_seated * backed)

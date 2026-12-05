@@ -46,8 +46,19 @@ class PipetteGraspJointEnvCfg(PipetteGraspEnvCfg):
     # run 3 (run 2's approaches still hovered on the approach line 4.8 cm above the grasp point, the hand's approach axis
     # 45 deg and closing axis 97 deg off): each axis gets its own broad term, (1 + cos angle) / 2, and the descent a
     # 6 cm-scale term next to the 1.5 cm one (flat at 4.8 cm)
-    rew_axis_z = 3.0
-    rew_axis_y = 3.0
+    rew_axis_z = 5.0                 # 3.0 in runs 3-4
+    rew_axis_y = 5.0
+    # run 5 (run 4: approaches reached the grasp point, 0.4 cm, but with the approach axis ~35 deg off they never
+    # closed -- a tilted grip doesn't read as a hold): the fine reach and the last 1.5 cm of descent pay x ori,
+    # (cos z error)^p x (cos y error)^p
+    # run 7 (run 6: 48/100; approaches stopped 1.2 cm short, the hand 25-30 deg off -- cos^8 left ~17% of the last
+    # 1.5 cm's reward there, yet a forced close at ~20 deg holds in 84%): cos^2, and closing pays within 1.5 cm
+    ori_power = 2
+    # run 6 (run 5: 46/100; approaches stopped at the grasp point, 0.5 cm, gripper open -- forcing the close there gave
+    # a hold in 84%, no failures, so closing in place was simply never worth it to the policy): closing in the grasp
+    # pose is a level of Phi of its own
+    rew_close_ready = 4.0
+    close_ready_m = 0.015
     rew_down_wide = 3.0
     rew_grasp = 5.0
     rew_lift = 10.0

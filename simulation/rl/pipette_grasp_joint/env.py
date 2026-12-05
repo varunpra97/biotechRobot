@@ -82,14 +82,18 @@ class PipetteGraspJointEnv(JointSpaceMixin, PipetteGraspEnv):
         _, hq = self._tcp()
         Rh = matrix_from_quat(hq)                                           # hand axes vs the expert's grasp frame
         Rf = matrix_from_quat(self._pip_state()[2])
+        # run 5: the last centimetres pay only as far as the hand is oriented (cos^8 per axis: 1 at 0 deg, 0.2 at 35)
+        ori = ((Rh[..., 2] * Rf[..., 2]).sum(-1).clamp(min=0.0) ** c.ori_power
+               * (Rh[..., 1] * Rf[..., 1]).sum(-1).clamp(min=0.0) ** c.ori_power)
         phi = (c.rew_far * (1 - torch.tanh(d / 0.40)) + c.rew_reach * (1 - torch.tanh(d / 0.10))
                + c.rew_line * (1 - torch.tanh(lat / 0.02)) + c.rew_line_fine * (1 - torch.tanh(lat / 0.003))
-               + c.rew_down * on_line * (1 - torch.tanh(h.clamp(min=0.0) / 0.015))
+               + c.rew_down * on_line * ori * (1 - torch.tanh(h.clamp(min=0.0) / 0.015))
                + c.rew_down_wide * on_line * (1 - torch.tanh(h.clamp(min=0.0) / 0.06))
-               + c.rew_fine * (1 - torch.tanh(d / 0.01))
+               + c.rew_fine * ori * (1 - torch.tanh(d / 0.01))
                + c.rew_align * (1 + torch.cos(rot)) / 2 * (1 - torch.tanh(d / c.align_fade_m))
                + (c.rew_axis_z * (1 + (Rh[..., 2] * Rf[..., 2]).sum(-1)) / 2
                   + c.rew_axis_y * (1 + (Rh[..., 1] * Rf[..., 1]).sum(-1)) / 2) * (1 - torch.tanh(d / c.align_fade_m))
+               + c.rew_close_ready * (self.grip_closed & (d < c.close_ready_m)).float()
                + c.rew_grasp * hf + c.rew_lift * hf * (lift / c.lift_goal).clamp(max=1.0) * steady)
         hand_v = self._robot.data.body_lin_vel_w.torch[:, self.hand_idx].norm(dim=-1)
         near_open = (d < c.near_speed_m) & ~self.grip_closed
@@ -105,6 +109,7 @@ class PipetteGraspJointEnv(JointSpaceMixin, PipetteGraspEnv):
         log["Metrics/held_turn_deg"] = turn[held].mean().item() if held.any() else 0.0
         log["Metrics/rot_err_deg"] = torch.rad2deg(rot).mean().item()
         log["Metrics/hold_steps"] = self.hold_count.float().mean().item()
+        log["Metrics/ori_factor"] = ori.mean().item()
         if self.nb is not None:
             log["Metrics/neighbour_moved_mm"] = (self.nb.moved() * 1000).mean().item()
         return r

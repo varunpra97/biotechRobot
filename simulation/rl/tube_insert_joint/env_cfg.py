@@ -38,9 +38,15 @@ class TubeInsertJointEnvCfg(TubeInsertM5EnvCfg):
     entry_above_m = 0.02
     # run 3: in the entry zone (on the axis within zone_radial_m and zone_deg, from the seat to zone_above_m above the
     # opening, held): the tube's speed down the axis (capped at insert_vmps) pays, the hand's speed across it costs
+    # run 4 (run 3b: 23/100; carries lined the tube up to 2.3 deg but hovered ~8 cm above the opening 19 mm off the
+    # axis -- the radial terms (5 mm, 1 mm) and everything deeper are flat there): centring at a 2 cm scale and a pull
+    # down the axis to the opening once within axis_down_radial_m of it
+    rew_radial_wide = 3.0
+    rew_axis_down = 4.0
+    axis_down_radial_m = 0.004
     rew_insert_v = 2.0
     insert_vmps = 0.05
-    rew_across = -2.0
+    rew_across = 0.0                 # run 8: 0 (was -2), the same reason
     zone_radial_m = 0.002
     zone_deg = 6.0
     zone_above_m = 0.025
@@ -66,7 +72,10 @@ class TubeInsertJointEnvCfg(TubeInsertM5EnvCfg):
     rew_success = 100.0
     rew_fail = -20.0                 # dropped / fell over / lost
     rew_open_outside = -0.2          # gripper open while the tube is not seated
-    rew_fast_near = -2.0             # per m/s of tube speed beyond fast_mps within near_m of the bore opening
+    # run 8: 0 (was -2). With the exploration noise the tube always moves faster than fast_mps, so this charged every
+    # step spent near the opening; runs 3b-5 hovered ~6 cm out -- just outside its band -- even with a 2.2 mm-clearance
+    # bore, while a scripted push from the same starts enters the bore in 93/128
+    rew_fast_near = 0.0             # per m/s of tube speed beyond fast_mps within near_m of the bore opening
     fast_mps = 0.08
     near_m = 0.04
     rew_action_rate = -0.005
@@ -81,4 +90,26 @@ class TubeInsertJointEnvCfg(TubeInsertM5EnvCfg):
         self.sim.physics.gpu_collision_stack_size = 2 ** 28
 
 
-__all__ = ["TubeInsertJointEnvCfg"]
+def _wide(name):
+    import isaaclab.sim as sim_utils
+    from isaaclab.assets import AssetBaseCfg
+    from tube_insert.env_cfg import SIM
+    return AssetBaseCfg(prim_path="/World/envs/env_.*/Centrifuge",
+                        spawn=sim_utils.UsdFileCfg(usd_path=str(SIM / "rl" / "assets" / name)),
+                        init_state=AssetBaseCfg.InitialStateCfg(pos=(0.0, 0.0, 0.0)))
+
+
+@configclass
+class TubeInsertJointWide20EnvCfg(TubeInsertJointEnvCfg):
+    """Clearance curriculum, stage 1: the rotor bores widened (rl/widen_bores.py; ~2.2 mm clearance around the tube
+    instead of ~0.7). Insert runs 1-4 lined the tube up but never entered the real bore from a carry."""
+    centrifuge = _wide("centrifuge_wide20.usda")
+
+
+@configclass
+class TubeInsertJointWide10EnvCfg(TubeInsertJointEnvCfg):
+    """Clearance curriculum, stage 2: ~1.7 mm clearance."""
+    centrifuge = _wide("centrifuge_wide10.usda")
+
+
+__all__ = ["TubeInsertJointEnvCfg", "TubeInsertJointWide20EnvCfg", "TubeInsertJointWide10EnvCfg"]

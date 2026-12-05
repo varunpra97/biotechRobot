@@ -12,7 +12,7 @@ from tip_attach.env_cfg import TipAttachM6EnvCfg
 
 @configclass
 class TipAttachJointEnvCfg(TipAttachM6EnvCfg):
-    episode_length_s = 8.0           # 120 steps from up to 8 cm
+    episode_length_s = 12.0          # 180 steps from up to 8 cm (run 1: 8 s, its slow approach timed out ~4 cm short)
     action_space = 7                 # 7 joint-target changes (x joint_step_rad); the pipette stays held
     observation_space = 39           # tip_attach's 23 with the 7-D last action, + nozzle and tip axes, hand z and y
     # joint space (rl/joint_space.py)
@@ -29,6 +29,13 @@ class TipAttachJointEnvCfg(TipAttachM6EnvCfg):
     rew_radial_fine = 4.0
     rew_depth = 4.0                  # 1 - tanh(|depth - target| / 1 cm), only while on the axis (radial < 0.6 mm)
     rew_align = 4.0                  # 1 - tanh(angle / 5 deg)
+    # run 2 (run 1: 0/100, hovering ~32 mm above the collar 5 mm off the tip's axis -- pressing there is a rim failure,
+    # and the 0.5 mm and 5 mm centring terms are flat at 5 mm): centring at 2 cm and 1.5 mm scales, reach at 8 cm
+    rew_reach_wide = 2.0
+    rew_radial_wide = 2.0
+    rew_radial_mid = 4.0
+    rew_descend = 3.0                # 1 - tanh(|depth - target| / 3 cm) while within descend_radial_m of the axis
+    descend_radial_m = 0.0015        # (the depth term above pays only within 0.6 mm; the rim test starts at 1.5 mm)
     rew_success = 100.0
     rew_action_rate = -0.005
 
