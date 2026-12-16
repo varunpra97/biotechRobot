@@ -13,6 +13,7 @@ into sim assets.
 | [`simulation/`](simulation/README.md) | Isaac Sim lab scene, scripted expert and randomized episode generator, LeRobot export and π0.5 fine-tuning (`sim/`, `training/`), RL policies in Isaac Lab (`rl/`), evaluation and multi-step scenarios |
 | [`vision_pipeline/`](vision_pipeline/README.md) | Real scene → measured 3D CAD: calibrated multi-view capture to meshes, labels and placements for the sim |
 | [`fable_lab/`](fable_lab/README.md) | Claude Fable 5.2 driving the simulated robot from its camera pictures, and small local models taught from what it did. The current scene is [`fable_lab/twoarm`](fable_lab/twoarm/README.md) |
+| [`tools/real_robot/`](tools/real_robot/README.md) | The real arms (15 Dec 2026): reBot Arm B601-DM follower, Star Arm 102 leader and a wrist RealSense D405 on Windows. Device check, calibration, gripper test, low-latency leader-follower with a live colour and depth window |
 
 The Python environments (`.venv-isaac`, `.venv-isaaclab`, `.venv-cad`) and
 generated data (`data/`) live in the workspace folder above this repo; CAD

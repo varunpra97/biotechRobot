@@ -7,3 +7,4 @@ data/
 *.usd
 MUJOCO_LOG.TXT
 .DS_Store
+.venv-robot/
