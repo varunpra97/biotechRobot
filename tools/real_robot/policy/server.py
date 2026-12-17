@@ -1,0 +1,159 @@
+"""The local driver, kept loaded on the GPU and answering over the network (GPU computer).
+
+    ../../../.venv-vlm/Scripts/python.exe server.py --model <model folder> [--host 0.0.0.0] [--port 8770]
+                                                    [--episodes <folder for uploads>]
+
+GET  /health                 -> model name, tasks, rate, chunk, limits, calls, GPU memory
+POST /act   {"rgb": jpg as base64, "depth": 16-bit png as base64 or null, "depth_scale": m per unit,
+             "q": [7 deg], "task": text}
+     -> {"actions": [[7 deg] x chunk], "rate_hz", "spread_deg", "unfamiliar", "trusted", "why", "ms"}
+PUT  /episode/<name>/<file>  one file of a recorded episode (for training); only with --episodes
+
+Without --model the server only takes uploads (before the first model exists).
+
+Anything but /health needs the header  X-Token: <the text in the token file>. The token file is made on
+first start beside the model folders (policy_token.txt, kept out of git). With --host 127.0.0.1 (the
+default) only this computer can connect; 0.0.0.0 lets the robot's computer in, and Windows' firewall must
+allow the port.
+"""
+from __future__ import annotations
+
+import argparse
+import hmac
+import json
+import secrets
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import episodes as E
+import policyio as pio
+
+MAX_BODY = 32 * 2 ** 20
+
+
+def token_at(path):
+    path = Path(path)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(secrets.token_urlsafe(24))
+    return path.read_text().strip()
+
+
+def make_handler(policy, token, upload_root, state):
+    lock = threading.Lock()
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, obj):
+            b = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def _body(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n <= 0 or n > MAX_BODY:
+                raise ValueError(f"body of {n} bytes not accepted")
+            return self.rfile.read(n)
+
+        def _allowed(self):
+            if hmac.compare_digest(self.headers.get("X-Token") or "", token):
+                return True
+            self.close_connection = True          # the unread body must not be taken for a next request
+            self._send(401, {"error": "missing or wrong X-Token"})
+            return False
+
+        def do_GET(self):
+            if self.path != "/health":
+                return self._send(404, {"error": "unknown path"})
+            out = {"ok": True, "calls": state["calls"], "uploads": bool(upload_root), "model": None}
+            if policy:
+                import torch
+                out.update(model=policy.name, tasks=policy.tasks, rate_hz=policy.info["rate_hz"],
+                           chunk=policy.net.chunk, limits=policy.limits, camera=policy.info["camera"],
+                           trained=policy.info["trained"],
+                           gpu_mb=int(torch.cuda.max_memory_allocated() / 2 ** 20) if torch.cuda.is_available() else 0)
+            self._send(200, out)
+
+        def do_POST(self):
+            if not self._allowed():
+                return
+            if self.path != "/act":
+                self.close_connection = True
+                return self._send(404, {"error": "unknown path"})
+            try:
+                req = json.loads(self._body())
+                if policy is None:
+                    return self._send(503, {"error": "no model is loaded on the GPU computer yet"})
+                t0 = time.perf_counter()
+                rgb = pio.from_b64(req["rgb"])
+                depth = pio.from_b64(req["depth"], depth=True) if req.get("depth") else None
+                q = [float(v) for v in req["q"]]
+                if len(q) != 7:
+                    raise ValueError("q must hold 7 angles")
+                with lock:
+                    r = policy.act(rgb, depth, float(req.get("depth_scale", 1e-4)), q, req["task"])
+                    state["calls"] += 1
+                r["actions"] = [[round(float(v), 3) for v in row] for row in r["actions"]]
+                r.update(rate_hz=policy.info["rate_hz"], ms=round(1000 * (time.perf_counter() - t0), 1), model=policy.name)
+                self._send(200, r)
+            except (KeyError, ValueError, TypeError) as e:
+                self._send(400, {"error": str(e)})
+
+        def do_PUT(self):
+            if not self._allowed():
+                return
+            parts = self.path.split("/", 3)                       # '', 'episode', name, file
+            if upload_root is None or len(parts) != 4 or parts[1] != "episode" \
+                    or not E.NAME_OK.match(parts[2]) or not E.FILE_OK.match(parts[3]):
+                self.close_connection = True
+                return self._send(404, {"error": "uploads are off, or the path is not an episode file"})
+            try:
+                data = self._body()
+            except ValueError as e:
+                self.close_connection = True
+                return self._send(400, {"error": str(e)})
+            dest = Path(upload_root) / parts[2] / parts[3]
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            self._send(200, {"saved": f"{parts[2]}/{parts[3]}", "bytes": len(data)})
+
+    return H
+
+
+def main():
+    here = Path(__file__).resolve()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", default=None)
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8770)
+    ap.add_argument("--episodes", default=None, help="folder where uploaded episodes are stored")
+    ap.add_argument("--token-file", default=str(here.parents[4] / "models" / "policy_token.txt"))
+    a = ap.parse_args()
+    token = token_at(a.token_file)
+    policy = None
+    if a.model:
+        from model import Policy
+        policy = Policy(a.model)
+        import numpy as np
+        cam = policy.info["camera"]
+        blank = np.zeros((cam["height"], cam["width"], 3), np.uint8)
+        policy.act(blank, None, 1e-4, policy.info["stats"]["mean"], policy.tasks[0])          # first call is slow: do it now
+    srv = ThreadingHTTPServer((a.host, a.port), make_handler(policy, token, a.episodes, {"calls": 0}))
+    print(f"POLICY SERVER READY on {a.host}:{a.port}  model {policy.name if policy else 'none (uploads only)'}  "
+          f"token file {a.token_file}", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,131 @@
+# Local model as the main driver, Fable as teacher and then supervisor
+
+Asked for by the user on 2026-12-16: the MacBook is connected to the real arm (B601-DM follower, wrist D405),
+the GPU (RTX 3080 Ti, 12 GB) is in the Windows PC. The MacBook's robot program should be driven by a model that
+runs on the PC's GPU, and call Fable only when that model cannot go on.
+
+Nothing here has driven the real arm yet. See "What has been checked" at the end.
+
+## The kind of model, and why
+
+A small **action-chunking policy** (the idea of ACT): one wrist picture (colour + depth) and the seven joint angles
+go in, the next 1.5 seconds of joint angles come out, several times a second. About 23 million weights.
+
+- It answers in tens of milliseconds, so the arm moves continuously. A Fable call takes seconds to minutes and the
+  arm stands still meanwhile; the small language-and-picture model used in the simulation takes 4 to 5 s per picture.
+- It learns from recorded motion, so the teacher needs no special output format: every episode Fable drives on the
+  real arm is a lesson as it stands. Leader-arm demonstrations fit the same recorder and can be mixed in.
+- It trains on the 12 GB card in minutes to a few hours and leaves the card nearly free. A large
+  vision-language-action model (pi0.5) was measured on this card on 2026-10-17: about 7 hours per training run with
+  the vision part frozen, and 8.5 GB while driving.
+- Its limit: it copies what it was shown. A new object, a new place on the bench or new lighting is outside what it
+  knows. That is what the Fable fallback is for, and each Fable takeover is recorded and becomes a new lesson.
+
+How many episodes it needs on this arm is not known. Published ACT results use about 50 demonstrations per task
+with the objects in roughly the same place; expect more when the layout varies.
+
+## Who does what
+
+| Stage | Fable | Local model |
+|---|---|---|
+| 1. Teach | drives every episode on the real arm (the program the MacBook already has); judges success | nothing yet; the recorder runs |
+| 2. Train | - | `train.py` on the PC; a report says how far its answers are from held-out episodes |
+| 3. Drive | called when the model flags its own answer, the link is down, or the arm stops; says "done", "go on", or takes over | drives |
+| 4. Teach again | its takeovers are in the recordings | trained again with them |
+
+Fable is asked when (rules in `drive.py`, class `Watch`):
+
+- the model's four answers disagree, or the picture is unlike the training pictures, for 1 s (both limits are set
+  in training from held-out episodes and stored in the model folder) -> Fable takes over;
+- no answer from the PC for 1.5 s -> Fable takes over;
+- the arm has not moved for 4 s, or the task has run 180 s, or (if switched on) every N seconds -> Fable looks and
+  says done / go on / takes over. This is also how the end of a task is confirmed.
+
+The web page's button switches between "Fable in the loop" (as before) and "local model first" (`ModeStore`).
+
+## Files
+
+Robot computer (MacBook), needs only numpy and OpenCV:
+
+- `policyio.py` picture sizes and encoding, shared with the PC
+- `episodes.py` the episode folder format and its writer
+- `client.py` `PolicyClient` (ask the PC, upload episodes), `ChunkRunner` (keeps asking while the control loop runs)
+- `drive.py` `ModeStore`, `Shared`, `Recorder`, `Watch`, `run_local`
+
+GPU computer (PC), `.venv-vlm` (torch 2.6, torchvision):
+
+- `model.py` the network and `Policy` (a trained folder, ready to answer)
+- `train.py` episodes -> model folder
+- `server.py` serves a model folder and takes episode uploads
+- `check_code.py` runs everything once with made-up pictures
+
+## Running
+
+On the PC, from `tools/real_robot/policy` (paths relative to the workspace folder that holds `.venv-vlm`):
+
+    # before the first model exists: only take uploads from the MacBook
+    ..\..\..\..\.venv-vlm\Scripts\python.exe server.py --host 0.0.0.0 --episodes ..\..\..\..\data\real_robot\episodes
+
+    # train (do not train while a simulator uses the card)
+    ..\..\..\..\.venv-vlm\Scripts\python.exe train.py --episodes ..\..\..\..\data\real_robot\episodes --out ..\..\..\..\models\real_policy_r1
+
+    # serve the model and keep taking uploads
+    ..\..\..\..\.venv-vlm\Scripts\python.exe server.py --host 0.0.0.0 --model ..\..\..\..\models\real_policy_r1 --episodes ..\..\..\..\data\real_robot\episodes
+
+The server prints where its token file is (`models/policy_token.txt`, not in git). The MacBook needs that text.
+Windows' firewall must allow the port (8770) from the MacBook.
+
+On the MacBook, inside the robot program:
+
+    from drive import ModeStore, Shared, Recorder, Watch, run_local
+    from client import PolicyClient
+
+    shared = Shared(depth_scale=<the D405's depth scale>)
+    # camera thread:   shared.put_picture(colour_bgr, depth_u16)
+    # control loop:    shared.put_robot(q_deg, cmd_deg, driver="fable" | "leader" | "local")
+
+    rec = Recorder(shared, "episodes", task_text, rate_hz=30).start()      # around EVERY episode, whoever drives
+    ...
+    folder = rec.stop(success=True_or_False)
+    PolicyClient(url, token).upload_episode(folder)
+
+    if mode.get() == "local":
+        out = run_local(task=task_text, client=PolicyClient(url, token), shared=shared, read_q=..., send_cmd=...,
+                        judge=<ask Fable: done / continue / takeover>, takeover=<the existing Fable loop>,
+                        limits_deg=(low, high), max_speed_deg_s=60)
+
+`run_local` never switches a motor on or off; it limits speed (60 deg/s by default) and keeps commands inside the
+joint limits it is given. With no usable answer the arm holds its last command.
+
+The task text must be the same text in recording and in driving: the model knows tasks by their exact text.
+
+## Things to know
+
+- Record at the camera's rate (30 a second) with one camera mode; `train.py` refuses mixed rates or picture sizes.
+- Steps where the arm stands still are left out of training (otherwise the model learns Fable's thinking pauses),
+  except the last half second of each episode.
+- The model copies the arm's measured path for the six arm joints and the commanded angle for the gripper.
+- An episode judged a failure (`success=false`) is not learned from. Judge every episode.
+- The limits for calling Fable come from held-out episodes of the same kind. With fewer than five episodes none can
+  be held out and the limits are weaker; the report says which it was.
+
+## What has been checked (2026-12-16)
+
+`check_code.py` on the PC (made-up pictures of a red disc, a pretend arm; a check of the programs, not of driving):
+
+- 30 made-up episodes written and read back; 2,752 of 4,950 steps kept (the rest standing still).
+- Training: 1,500 steps of 16 in 2.2 minutes (11 steps a second). On 6 held-out episodes the model's answers were
+  0.9 deg from the truth over the whole chunk; "do not move" would be 4.45 deg off.
+- Server: 177 MB of GPU memory; one answer took 33 ms from the client's side on the same computer (worst of 20:
+  48 ms), 28 ms of it in the model. Over Wi-Fi from the MacBook: not measured.
+- A fresh layout was trusted (spread 0.55 deg, limit 2.7). A picture of pure noise was flagged, but only just
+  (unfamiliarity 0.207, limit 0.178): how well this sign separates real odd scenes from normal ones is not known.
+- Wrong token refused, unknown task refused, episode upload (250 files) loads on the other side.
+- `run_local` with a pretend arm: reached the pose within 0.75 deg, closed the gripper (command 62, taught 60),
+  stopped, asked "Fable" once ("still") and ended on "done"; 4.1 s. Recorded meanwhile at 29.7 steps a second.
+- Server switched off: takeover asked for after 1.8 s ("link"). Untrusted answers for 1 s: takeover asked for.
+
+Not checked: anything on the real arm or with real pictures; the MacBook's side on the MacBook; the network
+between the two computers; how many real episodes are needed; a full-length training run (20,000 steps of 32:
+my estimate is about an hour, not measured). Downloaded for this: torchvision's ResNet-18 ImageNet weights
+(45 MB, from download.pytorch.org) into the PC's torch cache.
