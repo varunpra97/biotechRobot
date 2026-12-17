@@ -58,6 +58,7 @@ GPU computer (PC), `.venv-vlm` (torch 2.6, torchvision):
 - `train.py` episodes -> model folder
 - `server.py` serves a model folder and takes episode uploads
 - `check_episodes.py` looks over recorded episodes before training (rate, gaps, commands, pictures, depth)
+- `replay.py` asks a trained model about recorded episodes and compares with what the driver did; moves nothing
 - `check_code.py` runs everything once with made-up pictures
 
 Both computers, standard library only:

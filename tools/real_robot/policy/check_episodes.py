@@ -1,11 +1,12 @@
 """Look over recorded episodes before training: what is in them and what is wrong with them.
 
-    python check_episodes.py EPISODES_FOLDER [--sheet OUT_FOLDER] [--only NAME]
+    python check_episodes.py EPISODES_FOLDER [--sheet OUT_FOLDER] [--only NAME] [--all]
 
 For every episode: task, result, drivers, steps, the real rate, gaps (standstills the recorder left out), how
 many steps training would keep, how far each joint moved, how far the arm trails its command, missing or
 unreadable pictures, how much of the depth picture is valid. --sheet writes one picture per episode with eight
-moments of it, colour above depth, to look at by eye.
+moments of it, colour above depth, to look at by eye. --all opens every picture of every episode (for when this
+is the only copy), not only eight.
 
 Needs numpy and OpenCV only. Reads, never changes an episode.
 """
@@ -33,7 +34,7 @@ def moving(p, rate, still_deg=0.5):
     return keep
 
 
-def check(d, sheet=None):
+def check(d, sheet=None, every=False):
     ep = E.load(d)
     m, t, q, cmd = ep["meta"], ep["t"], ep["q"], ep["cmd"]
     n, bad = len(t), []
@@ -76,6 +77,16 @@ def check(d, sheet=None):
         bad.append(f"{rgb} colour pictures for {n} steps")
     if dep not in (0, n):
         bad.append(f"{dep} depth pictures for {n} steps")
+    if every:
+        broken = 0
+        for i in range(n):
+            img = cv2.imread(str(d / "rgb" / f"{i:06d}.jpg"), cv2.IMREAD_COLOR)
+            dz = cv2.imread(str(d / "depth" / f"{i:06d}.png"), cv2.IMREAD_UNCHANGED) if dep else None
+            want = (m["camera"].get("height"), m["camera"].get("width"))
+            broken += img is None or img.shape[:2] != want or (dep and (dz is None or dz.shape != want or dz.dtype != np.uint16))
+        out["pictures_opened"] = n
+        if broken:
+            bad.append(f"{broken} of {n} steps have a picture that cannot be opened or has the wrong size")
     picks = np.unique(np.linspace(0, n - 1, 8).round().astype(int))
     tiles, valid, same = [], [], 0
     last = None
@@ -121,6 +132,7 @@ def main():
     ap.add_argument("episodes")
     ap.add_argument("--sheet", default=None)
     ap.add_argument("--only", default=None)
+    ap.add_argument("--all", action="store_true")
     a = ap.parse_args()
     dirs = [d for d in E.list_episodes(a.episodes) if a.only in (None, d.name)]
     if not dirs:
@@ -128,7 +140,7 @@ def main():
     per_task = collections.defaultdict(lambda: [0, 0, 0, 0.0])
     problems = 0
     for d in dirs:
-        out, bad = check(d, a.sheet)
+        out, bad = check(d, a.sheet, a.all)
         print(out)
         for b in bad:
             print("   PROBLEM:", b)
