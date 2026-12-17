@@ -50,8 +50,9 @@ def make_handler(policy, token, upload_root, state, allow_ips=()):
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
-        def log_message(self, *a):
-            pass
+        def log_message(self, fmt, *a):
+            if not (self.command == "PUT" and a and str(a[1]) == "200"):          # one line per call, uploads stay quiet
+                print(time.strftime("%H:%M:%S"), self.client_address[0], fmt % a, flush=True)
 
         def _send(self, code, obj):
             b = json.dumps(obj).encode()
@@ -135,6 +136,8 @@ def make_handler(policy, token, upload_root, state, allow_ips=()):
             dest = Path(upload_root) / parts[2] / parts[3]
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
+            if parts[3] == "meta.json":
+                print(time.strftime("%H:%M:%S"), self.client_address[0], "episode upload started:", parts[2], flush=True)
             self._send(200, {"saved": f"{parts[2]}/{parts[3]}", "bytes": len(data)})
 
     return H
