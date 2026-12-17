@@ -1,6 +1,13 @@
 """Train the local driver from recorded episodes (GPU computer).
 
     ../../../.venv-vlm/Scripts/python.exe train.py --episodes <folder> --out <model folder> [--steps 20000]
+                                                  [--extra <folder of simulated episodes> --extra-share 0.3]
+
+--episodes is the real arm's folder. --extra (may be given more than once) adds episodes from elsewhere, such
+as a simulation of the same task: they are learned from, but the held-out episodes, the reported errors, the
+bank of known pictures and the limits for calling Fable come from the real episodes only, and --extra-share
+fixes what part of every batch they are, however many there are. So extra data can help or do nothing, and the
+held-out error on real episodes with and without it says which.
 
 Which episodes are used: every episode whose meta.json does not say success=false (pass --only-success to
 use only the ones judged true). --drivers fable,leader keeps only steps driven by those.
@@ -43,6 +50,8 @@ from model import ChunkPolicy, knn_distance
 def parse():
     p = argparse.ArgumentParser()
     p.add_argument("--episodes", required=True)
+    p.add_argument("--extra", action="append", default=[], help="more episodes to learn from (e.g. simulated); never held out")
+    p.add_argument("--extra-share", type=float, default=0.3, help="part of each batch drawn from --extra episodes")
     p.add_argument("--out", required=True)
     p.add_argument("--steps", type=int, default=20000)
     p.add_argument("--batch", type=int, default=32)
@@ -83,7 +92,8 @@ def moving_steps(p, rate, still_deg):
 def build(a):
     eps, used, skipped = [], [], []
     want = [d for d in a.drivers.split(",") if d]
-    for d in E.list_episodes(a.episodes):
+    found = [(d, False) for d in E.list_episodes(a.episodes)] + [(d, True) for x in a.extra for d in E.list_episodes(x)]
+    for d, extra in found:
         ep = E.load(d)
         m = ep["meta"]
         if m["success"] is False or (a.only_success and m["success"] is not True):
@@ -103,11 +113,11 @@ def build(a):
         real_rate = 1.0 / max(1e-6, float(np.median(np.diff(ep["t"]))))        # the recorder leaves gaps at standstills
         eps.append({"dir": str(d), "task": m["task"], "rate": m["rate_hz"], "real_rate": real_rate, "idx": idx,
                     "q": ep["q"][idx].astype(np.float32), "p": p[idx], "cam": (m["camera"]["width"], m["camera"]["height"]),
-                    "scale": m["depth_scale"], "depth": bool(m.get("has_depth")), "all": len(ep["t"])})
-        used.append(d.name)
-    if not eps:
+                    "scale": m["depth_scale"], "depth": bool(m.get("has_depth")), "all": len(ep["t"]), "extra": extra})
+        used.append(f"{d.parent.name}/{d.name}" if extra else d.name)
+    if not any(not e["extra"] for e in eps):
         sys.exit(f"no usable episodes in {a.episodes} (skipped: {skipped})")
-    for key, what in (("rate", "step rates"), ("cam", "camera sizes")):
+    for key, what in (("rate", "step rates"), ("cam", "camera sizes"), ("depth", "depth (some with, some without)")):
         vals = sorted({e[key] for e in eps})
         if len(vals) > 1:
             sys.exit(f"the episodes have different {what}: {vals}. Train on one kind at a time.")
@@ -207,12 +217,14 @@ def main():
     chunk = int(round(a.chunk_s * rate))
     hw = pio.model_size(*eps[0]["cam"])
     tasks = sorted({e["task"] for e in eps})
-    val = [i for i in range(len(eps)) if i % 5 == 4] if len(eps) >= 5 else []
+    real = [i for i, e in enumerate(eps) if not e["extra"]]
+    val = real[4::5] if len(real) >= 5 else []
     trn = [i for i in range(len(eps)) if i not in val]
+    trn_real, trn_extra = [i for i in trn if not eps[i]["extra"]], [i for i in trn if eps[i]["extra"]]
     all_q = np.concatenate([eps[i]["p"] for i in trn] + [eps[i]["q"] for i in trn])
     mean, std = all_q.mean(axis=0), np.maximum(all_q.std(axis=0), 1.0)
     kept, total = sum(len(e["idx"]) for e in eps), sum(e["all"] for e in eps)
-    print(f"{len(eps)} episodes ({len(trn)} to learn from, {len(val)} held out), {kept} of {total} steps kept "
+    print(f"{len(eps)} episodes ({len(trn_real)} real + {len(trn_extra)} extra to learn from, {len(val)} real held out), {kept} of {total} steps kept "
           f"({total - kept} standing still), {len(tasks)} task(s), {rate:.0f} steps a second, chunk {chunk} steps, "
           f"picture {hw[1]}x{hw[0]}, depth {'yes' if eps[0]['depth'] else 'NO'}", flush=True)
     if skipped:
@@ -227,7 +239,14 @@ def main():
     scaler = torch.amp.GradScaler(enabled=device.type == "cuda")
     mk = dict(batch_size=a.batch, num_workers=a.workers, persistent_workers=a.workers > 0, pin_memory=True)
     train_set = Samples(eps, trn, chunk, a.lead, hw, tasks)
-    loader = torch.utils.data.DataLoader(train_set, shuffle=True, drop_last=len(train_set) >= a.batch, **mk)
+    if trn_extra:
+        is_extra = np.array([eps[e]["extra"] for e, _ in train_set.index])
+        w = np.where(is_extra, a.extra_share / is_extra.sum(), (1 - a.extra_share) / (~is_extra).sum())
+        pick = torch.utils.data.WeightedRandomSampler(torch.from_numpy(w), num_samples=len(train_set), replacement=True)
+        loader = torch.utils.data.DataLoader(train_set, sampler=pick, drop_last=len(train_set) >= a.batch, **mk)
+        print(f"extra episodes: {int(is_extra.sum())} samples beside {int((~is_extra).sum())} real ones, {a.extra_share:.0%} of every batch", flush=True)
+    else:
+        loader = torch.utils.data.DataLoader(train_set, shuffle=True, drop_last=len(train_set) >= a.batch, **mk)
     mean_t, std_t = torch.tensor(mean, device=device), torch.tensor(std, device=device)
     gen = torch.Generator(device=device).manual_seed(a.seed)
 
@@ -259,12 +278,16 @@ def main():
                 break
 
     plain = dict(batch_size=a.batch, num_workers=a.workers, shuffle=False)
-    r_trn = run_over(net, torch.utils.data.DataLoader(train_set, **plain), device, mean_t, std_t)
+    r_trn = run_over(net, torch.utils.data.DataLoader(Samples(eps, trn_real, chunk, a.lead, hw, tasks), **plain), device, mean_t, std_t)
     bank = r_trn["emb"]
     if bank.shape[0] > 20000:
         bank = bank[torch.randperm(bank.shape[0], generator=torch.Generator().manual_seed(0))[:20000]]
     report = {"episodes_used": used, "episodes_left_out": skipped, "steps_kept": kept, "steps_total": total,
               "train_steps": a.steps, "minutes": round((time.time() - t0) / 60, 1), "learned_from": errors(r_trn, rate)}
+    if trn_extra:
+        r_x = run_over(net, torch.utils.data.DataLoader(Samples(eps, trn_extra, chunk, a.lead, hw, tasks), **plain), device, mean_t, std_t)
+        report["learned_from_extra"] = errors(r_x, rate)
+        report["extra_share"] = a.extra_share
     if val:
         r_val = run_over(net, torch.utils.data.DataLoader(Samples(eps, val, chunk, a.lead, hw, tasks), **plain), device, mean_t, std_t)
         report["held_out"] = errors(r_val, rate)
