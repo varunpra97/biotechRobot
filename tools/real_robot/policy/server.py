@@ -11,10 +11,11 @@ PUT  /episode/<name>/<file>  one file of a recorded episode (for training); only
 
 Without --model the server only takes uploads (before the first model exists).
 
-Anything but /health needs the header  X-Token: <the text in the token file>. The token file is made on
-first start beside the model folders (policy_token.txt, kept out of git). With --host 127.0.0.1 (the
-default) only this computer can connect; 0.0.0.0 lets the robot's computer in, and Windows' firewall must
-allow the port.
+Who may call: with --host 127.0.0.1 (the default) only this computer. With --host 0.0.0.0 the robot's
+computer can connect too, if Windows' firewall allows the port; then give --allow-ip <its address> so that
+nothing else on the network is answered. Anything but /health also needs the header
+X-Token: <the text in the token file> (made on first start beside the model folders, policy_token.txt,
+kept out of git), unless --no-token is given together with --allow-ip.
 """
 from __future__ import annotations
 
@@ -43,7 +44,7 @@ def token_at(path):
     return path.read_text().strip()
 
 
-def make_handler(policy, token, upload_root, state):
+def make_handler(policy, token, upload_root, state, allow_ips=()):
     lock = threading.Lock()
 
     class H(BaseHTTPRequestHandler):
@@ -67,11 +68,19 @@ def make_handler(policy, token, upload_root, state):
             return self.rfile.read(n)
 
         def _allowed(self):
-            if hmac.compare_digest(self.headers.get("X-Token") or "", token):
+            if token is None or hmac.compare_digest(self.headers.get("X-Token") or "", token):
                 return True
             self.close_connection = True          # the unread body must not be taken for a next request
             self._send(401, {"error": "missing or wrong X-Token"})
             return False
+
+        def parse_request(self):
+            ok = super().parse_request()
+            if ok and allow_ips and self.client_address[0] not in allow_ips:
+                self.close_connection = True
+                self._send(403, {"error": "this address is not on the server's --allow-ip list"})
+                return False
+            return ok
 
         def do_GET(self):
             if self.path != "/health":
@@ -139,8 +148,13 @@ def main():
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--episodes", default=None, help="folder where uploaded episodes are stored")
     ap.add_argument("--token-file", default=str(here.parents[4] / "models" / "policy_token.txt"))
+    ap.add_argument("--allow-ip", action="append", default=[], help="answer only this address (repeatable); 127.0.0.1 is always allowed")
+    ap.add_argument("--no-token", action="store_true", help="do not ask for X-Token; only together with --allow-ip")
     a = ap.parse_args()
-    token = token_at(a.token_file)
+    if a.no_token and not a.allow_ip and a.host != "127.0.0.1":
+        sys.exit("--no-token on a network address needs --allow-ip")
+    token = None if a.no_token else token_at(a.token_file)
+    allow = tuple(a.allow_ip + ["127.0.0.1"]) if a.allow_ip else ()
     policy = None
     if a.model:
         from model import Policy
@@ -149,9 +163,9 @@ def main():
         cam = policy.info["camera"]
         blank = np.zeros((cam["height"], cam["width"], 3), np.uint8)
         policy.act(blank, None, 1e-4, policy.info["stats"]["mean"], policy.tasks[0])          # first call is slow: do it now
-    srv = ThreadingHTTPServer((a.host, a.port), make_handler(policy, token, a.episodes, {"calls": 0}))
+    srv = ThreadingHTTPServer((a.host, a.port), make_handler(policy, token, a.episodes, {"calls": 0}, allow))
     print(f"POLICY SERVER READY on {a.host}:{a.port}  model {policy.name if policy else 'none (uploads only)'}  "
-          f"token file {a.token_file}", flush=True)
+          f"{'no token' if a.no_token else 'token file ' + a.token_file}  allowed: {', '.join(allow) or 'any address'}", flush=True)
     srv.serve_forever()
 
 

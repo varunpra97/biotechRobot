@@ -28,7 +28,7 @@ class PolicyError(RuntimeError):
 
 
 class PolicyClient:
-    def __init__(self, url, token, timeout_s=2.0):
+    def __init__(self, url, token="", timeout_s=2.0):
         u = urlparse(url if "//" in url else "http://" + url)
         self.host, self.port, self.token, self.timeout = u.hostname, u.port or 8770, token, timeout_s
         self._conn, self._lock = None, threading.Lock()

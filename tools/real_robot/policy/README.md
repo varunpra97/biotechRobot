@@ -64,15 +64,15 @@ GPU computer (PC), `.venv-vlm` (torch 2.6, torchvision):
 On the PC, from `tools/real_robot/policy` (paths relative to the workspace folder that holds `.venv-vlm`):
 
     # before the first model exists: only take uploads from the MacBook
-    ..\..\..\..\.venv-vlm\Scripts\python.exe server.py --host 0.0.0.0 --episodes ..\..\..\..\data\real_robot\episodes
+    ..\..\..\..\.venv-vlm\Scripts\python.exe server.py --host 0.0.0.0 --allow-ip <MacBook address> --episodes ..\..\..\..\data\real_robot\episodes
 
     # train (do not train while a simulator uses the card)
     ..\..\..\..\.venv-vlm\Scripts\python.exe train.py --episodes ..\..\..\..\data\real_robot\episodes --out ..\..\..\..\models\real_policy_r1
 
     # serve the model and keep taking uploads
-    ..\..\..\..\.venv-vlm\Scripts\python.exe server.py --host 0.0.0.0 --model ..\..\..\..\models\real_policy_r1 --episodes ..\..\..\..\data\real_robot\episodes
+    ..\..\..\..\.venv-vlm\Scripts\python.exe server.py --host 0.0.0.0 --allow-ip <MacBook address> --model ..\..\..\..\models\real_policy_r1 --episodes ..\..\..\..\data\real_robot\episodes
 
-The server prints where its token file is (`models/policy_token.txt`, not in git). The MacBook needs that text.
+The server answers only the address given with `--allow-ip`. It also asks for a token (the text of `models/policy_token.txt`, not in git) unless started with `--no-token`.
 Windows' firewall must allow the port (8770) from the MacBook.
 
 On the MacBook, inside the robot program:
