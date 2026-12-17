@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import http.client
 import json
+import tarfile
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -67,13 +69,35 @@ class PolicyClient:
         r["actions"] = np.asarray(r["actions"], np.float32)
         return r
 
-    def upload_episode(self, ep_dir):
-        """Send one recorded episode folder to the GPU computer. Returns the number of files sent."""
+    def upload_episode(self, ep_dir, timeout_s=900.0):
+        """Send one recorded episode folder to the GPU computer as a single archive (the pictures are already
+        compressed, so it is a plain tar, written beside the episode and removed afterwards).
+        Returns {"files": n, "bytes": n} as the GPU computer counted them."""
         ep_dir = Path(ep_dir)
         files = [ep_dir / "meta.json", ep_dir / "steps.npz"] + sorted(ep_dir.glob("rgb/*.jpg")) + sorted(ep_dir.glob("depth/*.png"))
-        for f in files:
-            self._call("PUT", f"/episode/{ep_dir.name}/{f.relative_to(ep_dir).as_posix()}", f.read_bytes(), "application/octet-stream")
-        return len(files)
+        with tempfile.NamedTemporaryFile(dir=ep_dir.parent, prefix=ep_dir.name + "_", suffix=".tar", delete=False) as tmp:
+            tar_path = Path(tmp.name)
+        try:
+            with tarfile.open(tar_path, "w") as tar:
+                for f in files:
+                    tar.add(f, arcname=f.relative_to(ep_dir).as_posix())
+            conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout_s)
+            try:
+                with open(tar_path, "rb") as body:
+                    conn.request("PUT", f"/episode_tar/{ep_dir.name}", body=body,
+                                 headers={"X-Token": self.token, "Content-Type": "application/x-tar",
+                                          "Content-Length": str(tar_path.stat().st_size)})
+                    resp = conn.getresponse()
+                    out = json.loads(resp.read())
+            except (OSError, http.client.HTTPException) as e:
+                raise PolicyError(f"upload to {self.host}:{self.port} failed: {e}") from None
+            finally:
+                conn.close()
+            if resp.status != 200:
+                raise PolicyError(f"GPU computer answered {resp.status}: {out.get('error')}")
+            return out
+        finally:
+            tar_path.unlink(missing_ok=True)
 
 
 class ChunkRunner:

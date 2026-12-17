@@ -5,12 +5,18 @@
 Which episodes are used: every episode whose meta.json does not say success=false (pass --only-success to
 use only the ones judged true). --drivers fable,leader keeps only steps driven by those.
 
-What the model is asked to copy: for the six arm joints, where the arm really was over the next `chunk`
-steps (so it does not matter how the driver's command was worded); for the gripper, the commanded angle
-(a gripper squeezing a thing sits still, and "stay where you are" would let go of it).
+Whose steps: by default every driver's except the local model's own ("local"): in an episode where Fable
+had to take over, the model's steps are what went wrong, and Fable's are the lesson. --drivers fable,leader
+names the drivers to keep instead.
 
-Steps where the arm stood still (Fable thinking, a person hesitating) are left out, except the last half
-second of each episode, so the model learns to stop at the end and nowhere else.
+What the model is asked to copy: the commands the driver sent over the next `chunk` steps, for all seven
+joints (measured angles where a step has no command). The robot's program streams commands as fine way-points,
+so copying them gives the same motion with the same motor lag. --arm-target measured copies where the arm
+really was instead (for a driver whose commands jump far ahead); the gripper is copied from its command either
+way (a gripper squeezing a thing sits still, and "stay where you are" would let go of it).
+
+Steps where both the command and the arm stood still (Fable thinking, a person hesitating) are left out, except
+the last half second of each episode, so the model learns to stop at the end and nowhere else.
 
 Writes into the model folder: model.pt, config.json (sizes, tasks, joint statistics, the two limits used to
 call for Fable), bank.npy (picture summaries of the training set) and report.json (errors on held-out
@@ -41,11 +47,12 @@ def parse():
     p.add_argument("--steps", type=int, default=20000)
     p.add_argument("--batch", type=int, default=32)
     p.add_argument("--chunk-s", type=float, default=1.5, help="how far ahead one answer reaches, seconds")
-    p.add_argument("--lead", type=int, default=1, help="extra steps of look-ahead, to make up for the motors' lag")
+    p.add_argument("--lead", type=int, default=0, help="extra steps of look-ahead (with --arm-target measured, to make up for the motors' lag)")
+    p.add_argument("--arm-target", choices=("cmd", "measured"), default="cmd")
     p.add_argument("--heads", type=int, default=4)
     p.add_argument("--lr", type=float, default=1e-4)
     p.add_argument("--workers", type=int, default=6)
-    p.add_argument("--drivers", default="", help="comma list; empty = all")
+    p.add_argument("--drivers", default="", help="comma list of drivers to learn from; empty = all but 'local'")
     p.add_argument("--only-success", action="store_true")
     p.add_argument("--still-deg", type=float, default=0.5, help="a step counts as standing still below this much motion in 0.5 s")
     p.add_argument("--no-pretrained", action="store_true", help="do not start from ImageNet weights (tests without a network)")
@@ -53,17 +60,19 @@ def parse():
     return p.parse_args()
 
 
-def pose_targets(ep):
-    """What to copy, per step: measured arm angles, commanded gripper angle where there is one."""
+def pose_targets(ep, arm_target):
+    """What to copy, per step: the command where there is one (for the arm only with arm_target 'cmd'), else the measured angle."""
     p = ep["q"].astype(np.float32).copy()
-    g = ep["cmd"][:, pio.GRIPPER]
-    ok = np.isfinite(g)
-    p[ok, pio.GRIPPER] = g[ok]
+    ok = np.isfinite(ep["cmd"])
+    if arm_target == "measured":
+        ok[:, pio.ARM] = False
+    p[ok] = ep["cmd"][ok]
     return p
 
 
 def moving_steps(p, rate, still_deg):
-    """True where the pose changes by more than still_deg within the next half second, or in the last half second."""
+    """True where p (targets beside measured angles) changes by more than still_deg within the next half second,
+    or in the last half second."""
     n, w = len(p), max(1, int(round(0.5 * rate)))
     ahead = np.stack([p[np.minimum(np.arange(n) + k, n - 1)] for k in range(1, w + 1)])
     keep = np.abs(ahead - p).max(axis=(0, 2)) > still_deg
@@ -83,16 +92,15 @@ def build(a):
         if len(ep["t"]) < 10:
             skipped.append((d.name, "fewer than 10 steps"))
             continue
-        p = pose_targets(ep)
-        keep = moving_steps(p, m["rate_hz"], a.still_deg)
-        if want:
-            names = np.array(m["drivers"])[ep["driver"]]
-            keep &= np.isin(names, want)
+        p = pose_targets(ep, a.arm_target)
+        keep = moving_steps(np.concatenate([p, ep["q"]], axis=1), m["rate_hz"], a.still_deg)
+        names = np.array(m["drivers"])[ep["driver"]]
+        keep &= np.isin(names, want) if want else names != "local"
         idx = np.flatnonzero(keep)
         if len(idx) < 10:
             skipped.append((d.name, "fewer than 10 moving steps"))
             continue
-        real_rate = (len(ep["t"]) - 1) / max(1e-6, ep["t"][-1] - ep["t"][0])
+        real_rate = 1.0 / max(1e-6, float(np.median(np.diff(ep["t"]))))        # the recorder leaves gaps at standstills
         eps.append({"dir": str(d), "task": m["task"], "rate": m["rate_hz"], "real_rate": real_rate, "idx": idx,
                     "q": ep["q"][idx].astype(np.float32), "p": p[idx], "cam": (m["camera"]["width"], m["camera"]["height"]),
                     "scale": m["depth_scale"], "depth": bool(m.get("has_depth")), "all": len(ep["t"])})

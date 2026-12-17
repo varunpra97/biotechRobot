@@ -107,9 +107,13 @@ The task text must be the same text in recording and in driving: the model knows
 ## Things to know
 
 - Record at the camera's rate (30 a second) with one camera mode; `train.py` refuses mixed rates or picture sizes.
-- Steps where the arm stands still are left out of training (otherwise the model learns Fable's thinking pauses),
-  except the last half second of each episode.
-- The model copies the arm's measured path for the six arm joints and the commanded angle for the gripper.
+- Steps where command and arm both stand still are left out of training (otherwise the model learns Fable's
+  thinking pauses), except the last half second of each episode.
+- The model copies the commands the driver sent, for all seven joints (`train.py --arm-target measured` copies the
+  arm's measured path instead). The local model's own steps are never learned from; in an episode where Fable took
+  over, only Fable's part is.
+- The recorder writes only the first 0.7 s of every standstill (Fable thinks for seconds to minutes), and an episode
+  is uploaded as one tar archive.
 - An episode judged a failure (`success=false`) is not learned from. Judge every episode.
 - The limits for calling Fable come from held-out episodes of the same kind. With fewer than five episodes none can
   be held out and the limits are weaker; the report says which it was.

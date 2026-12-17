@@ -7,7 +7,8 @@ GET  /health                 -> model name, tasks, rate, chunk, limits, calls, G
 POST /act   {"rgb": jpg as base64, "depth": 16-bit png as base64 or null, "depth_scale": m per unit,
              "q": [7 deg], "task": text}
      -> {"actions": [[7 deg] x chunk], "rate_hz", "spread_deg", "unfamiliar", "trusted", "why", "ms"}
-PUT  /episode/<name>/<file>  one file of a recorded episode (for training); only with --episodes
+PUT  /episode_tar/<name>     a whole recorded episode as one plain tar (what client.upload_episode sends)
+PUT  /episode/<name>/<file>  one file of a recorded episode; both only with --episodes
 /pipe/...                    messages and files to and from the robot's computer; only with --pipe (see pipe.py)
 
 Without --model the server only takes uploads (before the first model exists).
@@ -25,6 +26,7 @@ import hmac
 import json
 import secrets
 import sys
+import tarfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,6 +38,7 @@ import pipe
 import policyio as pio
 
 MAX_BODY = 32 * 2 ** 20
+MAX_TAR = 16 * 2 ** 30
 
 
 def token_at(path):
@@ -146,6 +149,8 @@ def make_handler(policy, token, upload_root, state, allow_ips=(), pipe_dir=None)
                 return
             if not self._allowed():
                 return
+            if self.path.startswith("/episode_tar/"):
+                return self._episode_tar(self.path.split("/", 2)[2])
             parts = self.path.split("/", 3)                       # '', 'episode', name, file
             if upload_root is None or len(parts) != 4 or parts[1] != "episode" \
                     or not E.NAME_OK.match(parts[2]) or not E.FILE_OK.match(parts[3]):
@@ -162,6 +167,49 @@ def make_handler(policy, token, upload_root, state, allow_ips=(), pipe_dir=None)
             if parts[3] == "meta.json":
                 print(time.strftime("%H:%M:%S"), self.client_address[0], "episode upload started:", parts[2], flush=True)
             self._send(200, {"saved": f"{parts[2]}/{parts[3]}", "bytes": len(data)})
+
+        def _episode_tar(self, name):
+            """A whole episode as one plain tar. Only the episode's own file names are taken out of it."""
+            n = int(self.headers.get("Content-Length") or 0)
+            if upload_root is None or not E.NAME_OK.match(name) or not 0 < n <= MAX_TAR:
+                self.close_connection = True
+                return self._send(404, {"error": "uploads are off, the name is not an episode name, or the archive is empty or over 16 GB"})
+            root = Path(upload_root)
+            root.mkdir(parents=True, exist_ok=True)
+            part, left = root / (name + ".tar.part"), n
+            with open(part, "wb") as f:
+                while left:
+                    chunk = self.rfile.read(min(left, 2 ** 20))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    left -= len(chunk)
+            try:
+                if left:
+                    self.close_connection = True
+                    return self._send(400, {"error": "the connection ended before the whole archive came"})
+                files = size = 0
+                skipped = []
+                with tarfile.open(part, "r:") as tar:
+                    for m in tar:
+                        if not m.isfile() or not E.FILE_OK.match(m.name):
+                            skipped.append(m.name)
+                            continue
+                        dest = root / name / m.name
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        with tar.extractfile(m) as src, open(dest, "wb") as out:
+                            while True:
+                                chunk = src.read(2 ** 20)
+                                if not chunk:
+                                    break
+                                out.write(chunk)
+                        files, size = files + 1, size + m.size
+                print(time.strftime("%H:%M:%S"), self.client_address[0], f"episode {name}: {files} files, {size / 2 ** 20:.1f} MB", flush=True)
+                self._send(200, {"episode": name, "files": files, "bytes": size, "skipped": skipped[:20]})
+            except tarfile.TarError as e:
+                self._send(400, {"error": f"not a readable tar archive: {e}"})
+            finally:
+                part.unlink(missing_ok=True)
 
     return H
 

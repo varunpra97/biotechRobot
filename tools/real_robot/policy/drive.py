@@ -89,8 +89,14 @@ def raise_not_ready():
 
 
 class Recorder:
-    def __init__(self, shared, root, task, rate_hz=30.0, name=None, notes=""):
+    """skip_still: while neither the measured angles nor the command change by still_deg, only the first
+    keep_still_s of the standstill is written (Fable thinks for seconds to minutes; those steps are dropped in
+    training anyway and would fill the disk). Step times stay true, so the gaps can be seen in steps.npz."""
+
+    def __init__(self, shared, root, task, rate_hz=30.0, name=None, notes="", skip_still=True, still_deg=0.2, keep_still_s=0.7):
         self.shared, self.rate = shared, rate_hz
+        self.skip_still, self.still_deg, self.keep_still_s = skip_still, still_deg, keep_still_s
+        self.skipped = 0
         self.writer = EpisodeWriter(root, task, rate_hz, name=name, depth_scale=shared.depth_scale, notes=notes)
         self._stop, self._th = threading.Event(), threading.Thread(target=self._loop, daemon=True)
         self.late = 0
@@ -101,10 +107,18 @@ class Recorder:
 
     def _loop(self):
         t0, n = time.monotonic(), 0
+        ref, t_change = None, t0
         while not self._stop.is_set():
             _, rgb, depth, q, cmd, driver = self.shared.snapshot()
             if rgb is not None and q is not None:
-                self.writer.add(time.monotonic() - t0, q, cmd, rgb, depth, driver)
+                now = time.monotonic()
+                pose = np.concatenate([q, q if cmd is None else cmd])
+                if ref is None or np.abs(pose - ref).max() > self.still_deg:
+                    ref, t_change = pose, now
+                if not self.skip_still or now - t_change <= self.keep_still_s:
+                    self.writer.add(now - t0, q, cmd, rgb, depth, driver)
+                else:
+                    self.skipped += 1
             n += 1
             wait = t0 + n / self.rate - time.monotonic()
             if wait < -1.0 / self.rate:                       # fell behind: skip ahead instead of bunching steps
@@ -163,7 +177,7 @@ class Watch:
 
 
 def run_local(*, task, client, shared, read_q, send_cmd, judge, takeover, limits_deg, log=print,
-              rate_hz=100.0, max_speed_deg_s=60.0, watch=None, stop=None):
+              rate_hz=100.0, max_speed_deg_s=60.0, gripper_speed_deg_s=180.0, watch=None, stop=None):
     """One task, local model first, Fable behind it. Returns {"result", "fable_calls": [...], "seconds"}.
 
     read_q()             -> 7 measured angles, deg (called every tick, on this thread)
@@ -179,6 +193,8 @@ def run_local(*, task, client, shared, read_q, send_cmd, judge, takeover, limits
     watch = watch or Watch()
     low, high = (np.asarray(v, np.float32) for v in limits_deg)
     calls, t_start, dt = [], time.monotonic(), 1.0 / rate_hz
+    max_step = np.full(7, max_speed_deg_s * dt, np.float32)
+    max_step[6] = gripper_speed_deg_s * dt                     # the gripper is taught as a jump of its command
     runner = ChunkRunner(client, shared.obs, task)
     q = np.asarray(read_q(), np.float32)
     cmd = q.copy()
@@ -196,7 +212,7 @@ def run_local(*, task, client, shared, read_q, send_cmd, judge, takeover, limits
             q = np.asarray(read_q(), np.float32)
             target, info = runner.target(now)
             if target is not None and info["trusted"] is not False:
-                cmd = limit(target, cmd, max_speed_deg_s * dt, low, high)
+                cmd = limit(target, cmd, max_step, low, high)
             send_cmd(cmd)                                      # with no usable answer the arm holds its last command
             shared.put_robot(q, cmd, "local")
             why = watch.tick(now, info, q)
