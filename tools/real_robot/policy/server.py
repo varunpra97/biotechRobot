@@ -8,6 +8,7 @@ POST /act   {"rgb": jpg as base64, "depth": 16-bit png as base64 or null, "depth
              "q": [7 deg], "task": text}
      -> {"actions": [[7 deg] x chunk], "rate_hz", "spread_deg", "unfamiliar", "trusted", "why", "ms"}
 PUT  /episode/<name>/<file>  one file of a recorded episode (for training); only with --episodes
+/pipe/...                    messages and files to and from the robot's computer; only with --pipe (see pipe.py)
 
 Without --model the server only takes uploads (before the first model exists).
 
@@ -31,6 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import episodes as E
+import pipe
 import policyio as pio
 
 MAX_BODY = 32 * 2 ** 20
@@ -44,7 +46,7 @@ def token_at(path):
     return path.read_text().strip()
 
 
-def make_handler(policy, token, upload_root, state, allow_ips=()):
+def make_handler(policy, token, upload_root, state, allow_ips=(), pipe_dir=None):
     lock = threading.Lock()
 
     class H(BaseHTTPRequestHandler):
@@ -83,7 +85,24 @@ def make_handler(policy, token, upload_root, state, allow_ips=()):
                 return False
             return ok
 
+        def _pipe(self, method):
+            """True if this was a /pipe/ request (and it has been answered)."""
+            if not self.path.startswith("/pipe/"):
+                return False
+            if pipe_dir is None:
+                self.close_connection = True
+                self._send(404, {"error": "the pipe is off (start the server with --pipe <folder>)"})
+            elif self._allowed():
+                try:
+                    pipe.handle(self, pipe_dir, method)
+                except (KeyError, ValueError, TypeError) as e:
+                    self.close_connection = True
+                    self._send(400, {"error": f"bad pipe request: {e}"})
+            return True
+
         def do_GET(self):
+            if self._pipe("GET"):
+                return
             if self.path != "/health":
                 return self._send(404, {"error": "unknown path"})
             out = {"ok": True, "calls": state["calls"], "uploads": bool(upload_root), "model": None}
@@ -96,6 +115,8 @@ def make_handler(policy, token, upload_root, state, allow_ips=()):
             self._send(200, out)
 
         def do_POST(self):
+            if self._pipe("POST"):
+                return
             if not self._allowed():
                 return
             if self.path != "/act":
@@ -121,6 +142,8 @@ def make_handler(policy, token, upload_root, state, allow_ips=()):
                 self._send(400, {"error": str(e)})
 
         def do_PUT(self):
+            if self._pipe("PUT"):
+                return
             if not self._allowed():
                 return
             parts = self.path.split("/", 3)                       # '', 'episode', name, file
@@ -151,6 +174,7 @@ def main():
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--episodes", default=None, help="folder where uploaded episodes are stored")
     ap.add_argument("--token-file", default=str(here.parents[4] / "models" / "policy_token.txt"))
+    ap.add_argument("--pipe", default=None, help="folder for the message and file pipe to the robot's computer (see pipe.py)")
     ap.add_argument("--allow-ip", action="append", default=[], help="answer only this address (repeatable); 127.0.0.1 is always allowed")
     ap.add_argument("--no-token", action="store_true", help="do not ask for X-Token; only together with --allow-ip")
     a = ap.parse_args()
@@ -166,7 +190,7 @@ def main():
         cam = policy.info["camera"]
         blank = np.zeros((cam["height"], cam["width"], 3), np.uint8)
         policy.act(blank, None, 1e-4, policy.info["stats"]["mean"], policy.tasks[0])          # first call is slow: do it now
-    srv = ThreadingHTTPServer((a.host, a.port), make_handler(policy, token, a.episodes, {"calls": 0}, allow))
+    srv = ThreadingHTTPServer((a.host, a.port), make_handler(policy, token, a.episodes, {"calls": 0}, allow, a.pipe))
     print(f"POLICY SERVER READY on {a.host}:{a.port}  model {policy.name if policy else 'none (uploads only)'}  "
           f"{'no token' if a.no_token else 'token file ' + a.token_file}  allowed: {', '.join(allow) or 'any address'}", flush=True)
     srv.serve_forever()

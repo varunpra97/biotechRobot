@@ -59,12 +59,17 @@ GPU computer (PC), `.venv-vlm` (torch 2.6, torchvision):
 - `server.py` serves a model folder and takes episode uploads
 - `check_code.py` runs everything once with made-up pictures
 
+Both computers, standard library only:
+
+- `pipe.py` text messages and files between the two computers, carried by `server.py --pipe <folder>`. The
+  MacBook always makes the connection, so only the PC's one port is open. Commands are at the top of the file.
+
 ## Running
 
 On the PC, from `tools/real_robot/policy` (paths relative to the workspace folder that holds `.venv-vlm`):
 
     # before the first model exists: only take uploads from the MacBook
-    ..\..\..\..\.venv-vlm\Scripts\python.exe server.py --host 0.0.0.0 --allow-ip <MacBook address> --episodes ..\..\..\..\data\real_robot\episodes
+    ..\..\..\..\.venv-vlm\Scripts\python.exe server.py --host 0.0.0.0 --allow-ip <MacBook address> --episodes ..\..\..\..\data\real_robot\episodes --pipe ..\..\..\..\data\real_robot\pipe
 
     # train (do not train while a simulator uses the card)
     ..\..\..\..\.venv-vlm\Scripts\python.exe train.py --episodes ..\..\..\..\data\real_robot\episodes --out ..\..\..\..\models\real_policy_r1
