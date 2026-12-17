@@ -57,6 +57,7 @@ GPU computer (PC), `.venv-vlm` (torch 2.6, torchvision):
 - `model.py` the network and `Policy` (a trained folder, ready to answer)
 - `train.py` episodes -> model folder
 - `server.py` serves a model folder and takes episode uploads
+- `check_episodes.py` looks over recorded episodes before training (rate, gaps, commands, pictures, depth)
 - `check_code.py` runs everything once with made-up pictures
 
 Both computers, standard library only:
