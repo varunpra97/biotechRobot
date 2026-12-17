@@ -4,7 +4,7 @@ For whoever (person or Claude session) owns the program that drives the real arm
 serves its web page. Goal: the local model on the GPU computer drives first, Fable is the fallback, and a button
 on the web page chooses between "Fable in the loop" (as before) and "Local model first". Read `README.md` here first.
 
-`<PC>` below is the GPU computer's address and port, for example `http://10.0.0.17:8770`.
+`<PC>` below is the GPU computer's address and port, in the form `http://ADDRESS:8770`.
 Check it answers: `curl -m 3 <PC>/health`.
 
 1. **Keep the way back.** Commit the current Fable-in-the-loop program as it is, then make a new branch for this
