@@ -77,6 +77,7 @@ def main():
     ap.add_argument("work")
     ap.add_argument("--steps", type=int, default=1500)
     ap.add_argument("--episodes", type=int, default=30)
+    ap.add_argument("--ask-every", type=float, default=0.1, help="seconds between questions to the model in the pretend-arm run")
     a = ap.parse_args()
     work = Path(a.work)
     eps, model, up = work / "episodes", work / "model", work / "uploaded"
@@ -156,7 +157,8 @@ def main():
         rec = Recorder(shared, work / "recorded", "reach the red disc", RATE, name="local_run").start()
         out = run_local(task="reach the red disc", client=cl, shared=shared, read_q=read_q,
                         send_cmd=lambda c: arm.__setitem__("cmd", c.copy()), judge=judge, takeover=lambda *x: False,
-                        limits_deg=([-360] * 7, [360] * 7), log=lambda s: None, watch=Watch(still_s=2.0, max_s=30.0))
+                        limits_deg=([-360] * 7, [360] * 7), log=lambda s: None, watch=Watch(still_s=2.0, max_s=30.0),
+                        ask_every_s=a.ask_every)
         ep_dir = rec.stop(success=True)
         err = np.abs(arm["q"][:6] - g[:6])
         results["pretend arm, local model: result / seconds / Fable asked"] = (out["result"], out["seconds"], asked)

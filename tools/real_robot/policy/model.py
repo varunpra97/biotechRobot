@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import math
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -92,7 +93,7 @@ def knn_distance(x, bank, k=5, skip_self=False):
 class Policy:
     """A trained model folder, ready to answer. Used by server.py and by the tests."""
 
-    def __init__(self, folder, device="cuda"):
+    def __init__(self, folder, device="cuda", fast=True):
         folder = Path(folder)
         self.info = json.loads((folder / "config.json").read_text())
         self.name = folder.name
@@ -106,17 +107,41 @@ class Policy:
         self.tasks = self.info["tasks"]
         self.limits = self.info["limits"]
         self.hw = tuple(self.info["model"]["img_hw"])
+        self._img_mean = torch.tensor(pio.IMAGENET_MEAN, device=self.device)
+        self._img_std = torch.tensor(pio.IMAGENET_STD, device=self.device)
+        torch.backends.cudnn.benchmark = True                    # one picture size: let cuDNN pick its fastest routines
+        self._fwd = self.net
+        if fast:
+            # A traced copy answers the same (checked here, to 0.05 of a normalised unit) in about half the time: most
+            # of one answer is Python stepping through the layers, not arithmetic. If tracing fails the plain net is used.
+            try:
+                g = torch.Generator(device="cpu").manual_seed(0)
+                ex = lambda: (torch.randn(1, 4, *self.hw, generator=g).to(self.device), torch.randn(1, 7, generator=g).to(self.device),
+                              torch.zeros(1, dtype=torch.long, device=self.device))
+                with torch.no_grad(), warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    traced = torch.jit.trace(self.net, ex(), check_trace=False)
+                    for _ in range(3):
+                        e = ex()
+                        if not all(torch.allclose(u, v, atol=0.05) for u, v in zip(traced(*e), self.net(*e))):
+                            raise RuntimeError("traced copy answers differently")
+                self._fwd = traced
+            except Exception as err:                                  # noqa: BLE001 - any failure means: use the plain net
+                print(f"model: tracing not used ({str(err)[:120]})", flush=True)
+        self.traced = self._fwd is not self.net
 
     @torch.no_grad()
     def act(self, rgb_bgr, depth_u16, depth_scale, q_deg, task):
         if task not in self.tasks:
             raise KeyError(f"task {task!r} was not in the training episodes; known tasks: {self.tasks}")
         rgb, d = pio.prep(rgb_bgr, depth_u16, depth_scale, self.hw)
-        x = torch.from_numpy(pio.to_floats(rgb, d)).permute(2, 0, 1)[None].to(self.device)
+        # the same arithmetic as pio.to_floats, on the GPU (the pictures go over as small whole numbers)
+        c = (torch.from_numpy(rgb).to(self.device).float() / 255.0 - self._img_mean) / self._img_std
+        dd = (torch.from_numpy(d.astype(np.int32)).to(self.device).float() * 1e-4 / pio.DEPTH_MAX_M).clamp(0.0, 1.0)
+        x = torch.cat([c, dd[..., None]], dim=-1).permute(2, 0, 1)[None].contiguous()
         q = (torch.tensor(q_deg, dtype=torch.float32, device=self.device)[None] - self.mean) / self.std
         t = torch.tensor([self.tasks.index(task)], device=self.device)
-        with torch.autocast(self.device.type, dtype=torch.float16, enabled=self.device.type == "cuda"):
-            chunks, summary = self.net(x, q, t)
+        chunks, summary = self._fwd(x, q, t)        # full precision: for one small picture half precision is no faster
         chunks = chunks.float()[0] * self.std + self.mean                         # [E, chunk, 7] deg
         spread = float(chunks.std(dim=0).max(dim=-1).values.mean())               # deg
         far = float(knn_distance(F.normalize(summary.float(), dim=-1), self.bank)[0])

@@ -60,6 +60,8 @@ GPU computer (PC), `.venv-vlm` (torch 2.6, torchvision):
 - `check_episodes.py` looks over recorded episodes before training (rate, gaps, commands, pictures, depth)
 - `replay.py` asks a trained model about recorded episodes and compares with what the driver did; moves nothing
 - `check_code.py` runs everything once with made-up pictures
+- `bench_latency.py` times one question to the model stage by stage (pack, network, the PC's share); needs only
+  numpy and OpenCV, so run it on the MacBook to measure the real link
 
 Both computers, standard library only:
 
@@ -119,6 +121,34 @@ The task text must be the same text in recording and in driving: the model knows
 - An episode judged a failure (`success=false`) is not learned from. Judge every episode.
 - The limits for calling Fable come from held-out episodes of the same kind. With fewer than five episodes none can
   be held out and the limits are weaker; the report says which it was.
+
+## How fast one answer is, and what keeps it fast
+
+One question is: pack the two pictures (MacBook), send, unpack + model (PC), answer back. `bench_latency.py` prints
+each part. What is done to keep it short:
+
+- One connection stays open for the whole run, and neither side waits to batch small packets (`TCP_NODELAY`).
+- The depth picture is shrunk to the model's size before it is sent. The model sees exactly the same numbers
+  (nearest-neighbour shrinking commutes with what the PC did before), and the 16-bit PNG is the slowest thing to pack.
+- The colour picture is sent small too, but only to a model trained with `train.py --wire-aug`. A model trained on
+  stored full-size pictures answers differently when the picture is shrunk before the JPEG step (measured on r0:
+  typically 0.6 deg, at single moments over 20 deg), so the client asks the server (`/health`: `img_hw`,
+  `small_rgb`) and sends the colour picture full-size unless the loaded model says it was trained for small ones.
+- On the PC the model runs as a traced copy at full precision (checked against the plain net at load; about half
+  the time per answer), and the picture arithmetic is done on the GPU.
+- `ChunkRunner` asks every 0.1 s on the clock (`period_s`; `run_local(ask_every_s=...)`), never twice about the
+  same picture. A faster link therefore gives fresher answers, not more of them. Asking much more often is worse:
+  the arm then follows only the first row of the newest answer and stalls where a recorded motion starts slowly.
+  With the pretend arm of `check_code.py --ask-every`: 0.2 s and 0.1 s reach the goal and close the gripper,
+  0.05 s reaches it but never closes the gripper, 0 (every picture) does not leave the start.
+- The server prints one summary line per 100 answers instead of one line per answer.
+
+The delay of an answer does not shift the motion: every answer is tied to the moment its picture was taken and the
+runner reads the row for "now". A slow answer only means the arm follows a slightly older plan.
+
+Measured on the PC alone (2026-12-18, model r2, real pictures, GPU otherwise idle): pack 4 ms, PC 12 ms (of
+which the model 9 ms), 17 ms from picture to answer; before these changes 52 to 61 ms. The link between the two
+computers is not in that number: run `bench_latency.py` on the MacBook.
 
 ## What has been checked (2026-12-16)
 

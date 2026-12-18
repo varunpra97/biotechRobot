@@ -33,10 +33,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import sys
 import time
 from pathlib import Path
 
+import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -63,6 +65,10 @@ def parse():
     p.add_argument("--workers", type=int, default=6)
     p.add_argument("--drivers", default="", help="comma list of drivers to learn from; empty = all but 'local'")
     p.add_argument("--only-success", action="store_true")
+    p.add_argument("--wire-aug", action="store_true", help="teach the model the small colour picture the robot's computer can send "
+                   "(shrunk, then JPEG): half the training pictures go through that at a random quality, and the measurements, "
+                   "the bank and the limits are taken on pictures sent that way. The model folder then says so and the client uses it")
+    p.add_argument("--hold-out", action="append", default=[], help="name of a real episode to keep out of training and measure on (repeatable); 'none' holds none out")
     p.add_argument("--still-deg", type=float, default=0.5, help="a step counts as standing still below this much motion in 0.5 s")
     p.add_argument("--no-pretrained", action="store_true", help="do not start from ImageNet weights (tests without a network)")
     p.add_argument("--seed", type=int, default=0)
@@ -129,8 +135,10 @@ def build(a):
 
 
 class Samples(torch.utils.data.Dataset):
-    def __init__(self, eps, which, chunk, lead, hw, tasks):
-        self.eps, self.chunk, self.lead, self.hw, self.tasks = eps, chunk, lead, hw, tasks
+    def __init__(self, eps, which, chunk, lead, hw, tasks, wire=None):
+        """wire: None = the stored picture; "live" = as the client sends it small (JPEG 95); "train" = half of them
+        that way, at a random JPEG quality."""
+        self.eps, self.chunk, self.lead, self.hw, self.tasks, self.wire = eps, chunk, lead, hw, tasks, wire
         self.index = [(e, i) for e in which for i in range(len(eps[e]["idx"]))]
 
     def __len__(self):
@@ -140,7 +148,12 @@ class Samples(torch.utils.data.Dataset):
         e, i = self.index[n]
         ep = self.eps[e]
         frame = int(ep["idx"][i])
-        rgb, d = pio.prep(E.read_rgb(ep["dir"], frame), E.read_depth(ep["dir"], frame) if ep["depth"] else None, ep["scale"], self.hw)
+        bgr = E.read_rgb(ep["dir"], frame)
+        if self.wire == "live" or (self.wire == "train" and random.random() < 0.5):
+            small, _ = pio.small(bgr, None, self.hw)
+            quality = pio.WIRE_JPG_QUALITY if self.wire == "live" else random.randint(85, 97)
+            bgr = cv2.imdecode(cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, quality])[1], cv2.IMREAD_COLOR)
+        rgb, d = pio.prep(bgr, E.read_depth(ep["dir"], frame) if ep["depth"] else None, ep["scale"], self.hw)
         last = len(ep["p"]) - 1
         ahead = np.minimum(i + 1 + self.lead + np.arange(self.chunk), last)
         return (torch.from_numpy(rgb), torch.from_numpy(d.astype(np.int32)), torch.from_numpy(ep["q"][i]),
@@ -218,7 +231,21 @@ def main():
     hw = pio.model_size(*eps[0]["cam"])
     tasks = sorted({e["task"] for e in eps})
     real = [i for i, e in enumerate(eps) if not e["extra"]]
-    val = real[4::5] if len(real) >= 5 else []
+    name = lambda i: Path(eps[i]["dir"]).name
+    if a.hold_out:
+        asked = [n for n in a.hold_out if n != "none"]
+        val = [i for i in real if name(i) in asked]
+        if len(val) != len(asked):
+            sys.exit(f"--hold-out: not among the usable real episodes: {sorted(set(asked) - {name(i) for i in val})}")
+    else:
+        # every fifth real episode, but never one whose task would be left with fewer than two episodes to learn from
+        val = []
+        for i in (real[4::5] if len(real) >= 5 else []):
+            if sum(eps[j]["task"] == eps[i]["task"] for j in real if j != i and j not in val) >= 2:
+                val.append(i)
+    for i in val:
+        if not any(eps[j]["task"] == eps[i]["task"] for j in real if j not in val):
+            sys.exit(f"holding out {name(i)} leaves no episode to learn its task from")
     trn = [i for i in range(len(eps)) if i not in val]
     trn_real, trn_extra = [i for i in trn if not eps[i]["extra"]], [i for i in trn if eps[i]["extra"]]
     all_q = np.concatenate([eps[i]["p"] for i in trn] + [eps[i]["q"] for i in trn])
@@ -238,7 +265,8 @@ def main():
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=[a.lr * 0.1, a.lr], total_steps=a.steps, pct_start=0.05)
     scaler = torch.amp.GradScaler(enabled=device.type == "cuda")
     mk = dict(batch_size=a.batch, num_workers=a.workers, persistent_workers=a.workers > 0, pin_memory=True)
-    train_set = Samples(eps, trn, chunk, a.lead, hw, tasks)
+    train_set = Samples(eps, trn, chunk, a.lead, hw, tasks, "train" if a.wire_aug else None)
+    live = "live" if a.wire_aug else None
     if trn_extra:
         is_extra = np.array([eps[e]["extra"] for e, _ in train_set.index])
         w = np.where(is_extra, a.extra_share / is_extra.sum(), (1 - a.extra_share) / (~is_extra).sum())
@@ -278,18 +306,18 @@ def main():
                 break
 
     plain = dict(batch_size=a.batch, num_workers=a.workers, shuffle=False)
-    r_trn = run_over(net, torch.utils.data.DataLoader(Samples(eps, trn_real, chunk, a.lead, hw, tasks), **plain), device, mean_t, std_t)
+    r_trn = run_over(net, torch.utils.data.DataLoader(Samples(eps, trn_real, chunk, a.lead, hw, tasks, live), **plain), device, mean_t, std_t)
     bank = r_trn["emb"]
     if bank.shape[0] > 20000:
         bank = bank[torch.randperm(bank.shape[0], generator=torch.Generator().manual_seed(0))[:20000]]
-    report = {"episodes_used": used, "episodes_left_out": skipped, "steps_kept": kept, "steps_total": total,
+    report = {"episodes_used": used, "episodes_held_out": [name(i) for i in val], "episodes_left_out": skipped, "steps_kept": kept, "steps_total": total,
               "train_steps": a.steps, "minutes": round((time.time() - t0) / 60, 1), "learned_from": errors(r_trn, rate)}
     if trn_extra:
-        r_x = run_over(net, torch.utils.data.DataLoader(Samples(eps, trn_extra, chunk, a.lead, hw, tasks), **plain), device, mean_t, std_t)
+        r_x = run_over(net, torch.utils.data.DataLoader(Samples(eps, trn_extra, chunk, a.lead, hw, tasks, live), **plain), device, mean_t, std_t)
         report["learned_from_extra"] = errors(r_x, rate)
         report["extra_share"] = a.extra_share
     if val:
-        r_val = run_over(net, torch.utils.data.DataLoader(Samples(eps, val, chunk, a.lead, hw, tasks), **plain), device, mean_t, std_t)
+        r_val = run_over(net, torch.utils.data.DataLoader(Samples(eps, val, chunk, a.lead, hw, tasks, live), **plain), device, mean_t, std_t)
         report["held_out"] = errors(r_val, rate)
         spread, far, basis = r_val["spread"], knn_distance(r_val["emb"], bank), "held-out episodes"
     else:
@@ -306,6 +334,7 @@ def main():
         "model": cfg, "tasks": tasks, "rate_hz": rate, "lead": a.lead, "joints": pio.JOINTS,
         "stats": {"mean": mean.tolist(), "std": std.tolist()}, "limits": limits,
         "camera": {"width": eps[0]["cam"][0], "height": eps[0]["cam"][1], "depth": eps[0]["depth"]},
+        "wire": {"small_rgb": bool(a.wire_aug), "jpg_quality": pio.WIRE_JPG_QUALITY},
         "trained": time.strftime("%Y-%m-%dT%H:%M:%S")}, indent=1))
     (out / "report.json").write_text(json.dumps(report, indent=1))
     print(json.dumps({k: report[k] for k in ("learned_from", "held_out") if k in report}, indent=1))

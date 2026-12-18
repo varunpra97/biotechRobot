@@ -13,6 +13,7 @@ import numpy as np
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_yaw", "wrist_roll", "gripper"]
 ARM = slice(0, 6)
 GRIPPER = 6
+WIRE_JPG_QUALITY = 95       # for the small colour picture a model trained with train.py --wire-aug accepts
 DEPTH_MAX_M = 0.60          # the D405 is a close-range camera; farther readings are clipped to this
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], np.float32)
@@ -35,6 +36,17 @@ def prep(rgb_bgr, depth_u16, depth_scale, hw):
         d = cv2.resize(depth_u16, (w, h), interpolation=cv2.INTER_NEAREST).astype(np.float32) * (depth_scale / 1e-4)
         d = np.clip(d, 0, 65535).astype(np.uint16)
     return rgb, d
+
+
+def small(rgb_bgr, depth_u16, hw):
+    """Both pictures at the model's size, still BGR and camera units: what the robot's computer sends, so that
+    little has to be packed, sent and unpacked (either may be None). prep() on a picture that already has this size changes nothing."""
+    h, w = hw
+    if rgb_bgr is not None and rgb_bgr.shape[:2] != (h, w):
+        rgb_bgr = cv2.resize(rgb_bgr, (w, h), interpolation=cv2.INTER_AREA)
+    if depth_u16 is not None and depth_u16.shape[:2] != (h, w):
+        depth_u16 = cv2.resize(depth_u16, (w, h), interpolation=cv2.INTER_NEAREST)
+    return rgb_bgr, depth_u16
 
 
 def to_floats(rgb_u8, depth_01mm):

@@ -54,9 +54,11 @@ def make_handler(policy, token, upload_root, state, allow_ips=(), pipe_dir=None)
 
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True            # answers leave at once; the connection stays open between calls
 
         def log_message(self, fmt, *a):
-            if not (self.command == "PUT" and a and str(a[1]) == "200"):          # one line per call, uploads stay quiet
+            quiet = a and str(a[1]) == "200" and (self.command == "PUT" or (self.command == "POST" and self.path == "/act"))
+            if not quiet:          # one line per call; uploads and model answers stay quiet (a summary every 100 answers)
                 print(time.strftime("%H:%M:%S"), self.client_address[0], fmt % a, flush=True)
 
         def _send(self, code, obj):
@@ -113,6 +115,7 @@ def make_handler(policy, token, upload_root, state, allow_ips=(), pipe_dir=None)
                 import torch
                 out.update(model=policy.name, tasks=policy.tasks, rate_hz=policy.info["rate_hz"],
                            chunk=policy.net.chunk, limits=policy.limits, camera=policy.info["camera"],
+                           img_hw=list(policy.hw), small_rgb=bool(policy.info.get("wire", {}).get("small_rgb")),
                            trained=policy.info["trained"],
                            gpu_mb=int(torch.cuda.max_memory_allocated() / 2 ** 20) if torch.cuda.is_available() else 0)
             self._send(200, out)
@@ -135,11 +138,20 @@ def make_handler(policy, token, upload_root, state, allow_ips=(), pipe_dir=None)
                 q = [float(v) for v in req["q"]]
                 if len(q) != 7:
                     raise ValueError("q must hold 7 angles")
+                t1 = time.perf_counter()
                 with lock:
+                    t2 = time.perf_counter()
                     r = policy.act(rgb, depth, float(req.get("depth_scale", 1e-4)), q, req["task"])
                     state["calls"] += 1
+                t3 = time.perf_counter()
+                state.setdefault("ms", []).append(1000 * (t3 - t0))
+                if len(state["ms"]) >= 100:
+                    ms, state["ms"] = sorted(state["ms"]), []
+                    print(time.strftime("%H:%M:%S"), self.client_address[0], f"100 answers (total {state['calls']}), this computer's "
+                          f"time per answer: median {ms[50]:.1f} ms, worst {ms[-1]:.1f} ms", flush=True)
                 r["actions"] = [[round(float(v), 3) for v in row] for row in r["actions"]]
-                r.update(rate_hz=policy.info["rate_hz"], ms=round(1000 * (time.perf_counter() - t0), 1), model=policy.name)
+                r.update(rate_hz=policy.info["rate_hz"], ms=round(1000 * (time.perf_counter() - t0), 1), model=policy.name,
+                         unpack_ms=round(1000 * (t1 - t0), 1), wait_ms=round(1000 * (t2 - t1), 1), model_ms=round(1000 * (t3 - t2), 1))
                 self._send(200, r)
             except (KeyError, ValueError, TypeError) as e:
                 self._send(400, {"error": str(e)})

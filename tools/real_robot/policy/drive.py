@@ -177,7 +177,8 @@ class Watch:
 
 
 def run_local(*, task, client, shared, read_q, send_cmd, judge, takeover, limits_deg, log=print,
-              rate_hz=100.0, max_speed_deg_s=60.0, gripper_speed_deg_s=180.0, watch=None, stop=None):
+              rate_hz=100.0, max_speed_deg_s=60.0, gripper_speed_deg_s=180.0, watch=None, stop=None,
+              ask_every_s=0.1):
     """One task, local model first, Fable behind it. Returns {"result", "fable_calls": [...], "seconds"}.
 
     read_q()             -> 7 measured angles, deg (called every tick, on this thread)
@@ -195,7 +196,7 @@ def run_local(*, task, client, shared, read_q, send_cmd, judge, takeover, limits
     calls, t_start, dt = [], time.monotonic(), 1.0 / rate_hz
     max_step = np.full(7, max_speed_deg_s * dt, np.float32)
     max_step[6] = gripper_speed_deg_s * dt                     # the gripper is taught as a jump of its command
-    runner = ChunkRunner(client, shared.obs, task)
+    runner = ChunkRunner(client, shared.obs, task, period_s=ask_every_s)
     q = np.asarray(read_q(), np.float32)
     cmd = q.copy()
     shared.put_robot(q, cmd, "local")

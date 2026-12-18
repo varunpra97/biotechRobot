@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import tarfile
 import tempfile
 import threading
@@ -30,9 +31,13 @@ class PolicyError(RuntimeError):
 
 
 class PolicyClient:
-    def __init__(self, url, token="", timeout_s=2.0):
+    def __init__(self, url, token="", timeout_s=2.0, small=True):
+        """small: shrink pictures to the model's size before sending, as far as the loaded model allows (the server
+        says so in /health): the depth picture always, which changes nothing in what the model sees; the colour
+        picture only for a model trained for it (train.py --wire-aug). An older server gets full-size pictures."""
         u = urlparse(url if "//" in url else "http://" + url)
         self.host, self.port, self.token, self.timeout = u.hostname, u.port or 8770, token, timeout_s
+        self.small, self._hw, self._small_rgb = small, None, False
         self._conn, self._lock = None, threading.Lock()
 
     def _call(self, method, path, body=None, ctype="application/json"):
@@ -44,6 +49,8 @@ class PolicyClient:
                 try:
                     if self._conn is None:
                         self._conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
+                        self._conn.connect()                  # one connection, kept open; nothing waits to be batched
+                        self._conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     self._conn.request(method, path, body=body, headers=headers)
                     resp = self._conn.getresponse()
                     data = resp.read()
@@ -63,9 +70,24 @@ class PolicyClient:
         return self._call("GET", "/health")
 
     def act(self, rgb_bgr, depth_u16, q_deg, task, depth_scale=1e-4):
-        body = json.dumps({"rgb": pio.jpg_b64(rgb_bgr), "depth": None if depth_u16 is None else pio.png_b64(depth_u16),
+        """The reply also carries, in milliseconds: "ms" the GPU computer's own time for it, "pack_ms" this
+        computer's time to shrink and pack the pictures, "round_ms" from sending to the answer (network + "ms")."""
+        t0 = time.perf_counter()
+        if self.small and self._hw is None:
+            h = self.health()
+            self._hw, self._small_rgb = tuple(h.get("img_hw") or ()), bool(h.get("small_rgb"))
+        quality = 90
+        if self.small and self._hw:
+            if self._small_rgb:
+                rgb_bgr, depth_u16 = pio.small(rgb_bgr, depth_u16, self._hw)
+                quality = pio.WIRE_JPG_QUALITY
+            elif depth_u16 is not None:
+                depth_u16 = pio.small(None, depth_u16, self._hw)[1]
+        body = json.dumps({"rgb": pio.jpg_b64(rgb_bgr, quality), "depth": None if depth_u16 is None else pio.png_b64(depth_u16),
                            "depth_scale": depth_scale, "q": [float(v) for v in q_deg], "task": task})
+        t1 = time.perf_counter()
         r = self._call("POST", "/act", body.encode())
+        r["pack_ms"], r["round_ms"] = round(1000 * (t1 - t0), 1), round(1000 * (time.perf_counter() - t1), 1)
         r["actions"] = np.asarray(r["actions"], np.float32)
         return r
 
@@ -105,9 +127,14 @@ class ChunkRunner:
     and must be safe to call from another thread (hand out the control loop's latest copies; do not touch the
     motor bus in it)."""
 
-    def __init__(self, client, get_obs, task, pause_s=0.05, keep=3, blend=0.5):
+    def __init__(self, client, get_obs, task, period_s=0.1, keep=3, blend=0.5):
+        """period_s: time from one question to the next (a late answer is followed by the next question at once;
+        never two questions about the same picture). It is a time on the clock, so a faster link gives fresher
+        answers, not more of them. Asking much more often than this is not better: the arm then only ever follows
+        the first row of the newest answer, and where the recorded motion starts slowly it stays where it is
+        (seen with the pretend arm in check_code.py)."""
         self.client, self.get_obs, self.task = client, get_obs, task
-        self.pause_s, self.keep, self.blend = pause_s, keep, blend
+        self.period_s, self.keep, self.blend = period_s, keep, blend
         self.chunks = []                      # newest last: (t_capture, actions, rate, reply)
         self.last_ok = None                   # clock of the newest good answer
         self.error = ""
@@ -126,9 +153,18 @@ class ChunkRunner:
             self._th.join(timeout=5)
 
     def _loop(self):
+        asked, t_ask = None, -1e9
         while not self._stop.is_set():
+            wait = t_ask + self.period_s - time.monotonic()
+            if wait > 0:
+                self._stop.wait(wait)
+                continue
             try:
                 t, rgb, depth, q, scale = self.get_obs()
+                if t == asked:                        # no new picture yet
+                    self._stop.wait(0.002)
+                    continue
+                asked, t_ask = t, time.monotonic()
                 r = self.client.act(rgb, depth, q, self.task, scale)
                 with self._lock:
                     self.chunks = (self.chunks + [(t, r["actions"], float(r["rate_hz"]), r)])[-self.keep:]
@@ -137,7 +173,6 @@ class ChunkRunner:
                 with self._lock:
                     self.error = str(e)
                 self._stop.wait(0.2)
-            self._stop.wait(self.pause_s)
 
     def target(self, now=None):
         """-> (7 angles to command now, or None when no answer covers this moment; info for the Fable decision)."""
