@@ -119,8 +119,12 @@ The task text must be the same text in recording and in driving: the model knows
 - The recorder writes only the first 0.7 s of every standstill (Fable thinks for seconds to minutes), and an episode
   is uploaded as one tar archive.
 - An episode judged a failure (`success=false`) is not learned from. Judge every episode.
-- The limits for calling Fable come from held-out episodes of the same kind. With fewer than five episodes none can
-  be held out and the limits are weaker; the report says which it was.
+- The limits for calling Fable come from held-out episodes of the same kind, and only from the held-out answers
+  that were right (arm error within `--trust-err-deg`, 2 deg): limits set from all held-out answers also cover the
+  wrong ones. If fewer than a fifth of them were right, or with fewer than five episodes (none can be held out), the
+  limits come from the training episodes; the report says which it was, and `held_out_trust` in it says how often a
+  trusted answer was wrong. `--hold-out <episode>` picks the held-out episodes by name; by default it is every fifth,
+  never a task's only episodes.
 
 ## How fast one answer is, and what keeps it fast
 

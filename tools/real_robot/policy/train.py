@@ -69,6 +69,8 @@ def parse():
                    "(shrunk, then JPEG): half the training pictures go through that at a random quality, and the measurements, "
                    "the bank and the limits are taken on pictures sent that way. The model folder then says so and the client uses it")
     p.add_argument("--hold-out", action="append", default=[], help="name of a real episode to keep out of training and measure on (repeatable); 'none' holds none out")
+    p.add_argument("--trust-err-deg", type=float, default=2.0, help="a held-out answer counts as right below this arm error "
+                   "(mean over the chunk); the limits for calling Fable are set from the right answers only")
     p.add_argument("--still-deg", type=float, default=0.5, help="a step counts as standing still below this much motion in 0.5 s")
     p.add_argument("--no-pretrained", action="store_true", help="do not start from ImageNet weights (tests without a network)")
     p.add_argument("--seed", type=int, default=0)
@@ -319,12 +321,31 @@ def main():
     if val:
         r_val = run_over(net, torch.utils.data.DataLoader(Samples(eps, val, chunk, a.lead, hw, tasks, live), **plain), device, mean_t, std_t)
         report["held_out"] = errors(r_val, rate)
-        spread, far, basis = r_val["spread"], knn_distance(r_val["emb"], bank), "held-out episodes"
-    else:
-        spread, far, basis = r_trn["spread"], knn_distance(r_trn["emb"], r_trn["emb"], skip_self=True), "the training episodes themselves (too few episodes to hold any out)"
     pct = lambda v: {f"p{k}": float(np.percentile(v.numpy(), k)) for k in (50, 90, 99)}
+    spread, far = r_trn["spread"], knn_distance(r_trn["emb"], r_trn["emb"], skip_self=True)
+    basis = "the training episodes themselves (too few episodes to hold any out)"
+    if val:
+        # Limits must describe answers that were right. Set from all held-out answers they would also cover the wrong
+        # ones (a model that is wrong on new episodes would then trust itself everywhere).
+        v_spread, v_far = r_val["spread"], knn_distance(r_val["emb"], bank)
+        v_err = (r_val["pred"] - r_val["true"]).abs()[:, :, pio.ARM].mean(dim=(1, 2))
+        right = v_err <= a.trust_err_deg
+        share = float(right.float().mean())
+        if int(right.sum()) >= 100 and share >= 0.2:
+            spread, far = v_spread[right], v_far[right]
+            basis = f"held-out answers within {a.trust_err_deg:g} deg ({share:.0%} of the held-out answers)"
+        else:
+            basis = (f"the training episodes themselves (only {share:.0%} of the held-out answers were within "
+                     f"{a.trust_err_deg:g} deg: too few to set limits from)")
     limits = {"spread_deg": 1.25 * pct(spread)["p99"], "unfamiliar": 1.25 * pct(far)["p99"], "set_from": basis,
               "spread_seen": pct(spread), "unfamiliar_seen": pct(far)}
+    if val:
+        ok = (v_spread <= limits["spread_deg"]) & (v_far <= limits["unfamiliar"])
+        err_of = lambda m: round(float(v_err[m].mean()), 2) if bool(m.any()) else None
+        report["held_out_trust"] = {"right_within_deg": a.trust_err_deg, "share_right": round(share, 3),
+                                    "share_trusted": round(float(ok.float().mean()), 3),
+                                    "arm_error_when_trusted_deg": err_of(ok), "arm_error_when_not_trusted_deg": err_of(~ok),
+                                    "share_of_trusted_that_were_wrong": round(float((ok & ~right).float().sum() / max(1, int(ok.sum()))), 3)}
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -337,7 +358,7 @@ def main():
         "wire": {"small_rgb": bool(a.wire_aug), "jpg_quality": pio.WIRE_JPG_QUALITY},
         "trained": time.strftime("%Y-%m-%dT%H:%M:%S")}, indent=1))
     (out / "report.json").write_text(json.dumps(report, indent=1))
-    print(json.dumps({k: report[k] for k in ("learned_from", "held_out") if k in report}, indent=1))
+    print(json.dumps({k: report[k] for k in ("learned_from", "held_out", "held_out_trust") if k in report}, indent=1))
     print("limits for calling Fable:", json.dumps({k: limits[k] for k in ("spread_deg", "unfamiliar", "set_from")}))
     print("saved", out, flush=True)
 
